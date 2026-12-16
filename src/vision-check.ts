@@ -42,12 +42,12 @@ async function score(port: number, model: string, usage: ConversationUsage) {
     await usage.assertEnabled();
     const image = chart(x, y);
     const start = performance.now();
-    const hint = await localVisionTurn({ async callTool(plan) {
+    const hint = await usage.whileEnabled(signal => localVisionTurn({ async callTool(plan) {
       if (plan.name !== "orbit_observe") throw new Error("Only synthetic observations are supported");
       return renderObservation({ ...target, image, mimeType: "image/png", width, height,
         surfaceWidth: width, surfaceHeight: height, capturedAt: Date.now() });
-    } }, target, new AbortController().signal, { port, model, task: "Point to the center of the red square." },
-    async () => { await usage.assertEnabled(); return true; }, { mode: "guide" });
+    } }, target, signal, { port, model, task: "Point to the center of the red square." },
+    async () => { await usage.assertEnabled(); return true; }, { mode: "guide" }));
     const ms = Math.round((performance.now() - start) * 100) / 100;
     if (hint.mode !== "guide") throw new Error("No point");
     const dx = hint.point.x - x, dy = hint.point.y - y;
@@ -94,7 +94,7 @@ export async function inspectVision(verb: "list" | "check" | "compare", document
   await usage.assertEnabled();
   try {
     const { port } = config.data;
-    if (verb === "list") return { models: await listLocalModels(port) };
+    if (verb === "list") return { models: await usage.whileEnabled(signal => listLocalModels(port, signal)) };
     const { model } = check.parse(config.data);
     return await score(port, model, usage);
   } catch {

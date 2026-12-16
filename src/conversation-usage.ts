@@ -46,6 +46,27 @@ export class ConversationUsage {
     } else this.enabled = mode === "on";
     return this.status();
   }
+  /** Watch only while a cancellable operation is active. Never overlap state reads. */
+  async whileEnabled<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    await this.assertEnabled();
+    const controller = new AbortController();
+    let done = false, pending: Promise<void> | undefined;
+    const poll = () => {
+      pending = this.assertEnabled().then(() => {
+        if (!done) timer = setTimeout(poll, 50);
+      }, error => controller.abort(error));
+    };
+    let timer = setTimeout(poll, 50);
+    try {
+      return await run(controller.signal);
+    } finally {
+      done = true;
+      clearTimeout(timer);
+      await pending;
+      // A denial observed during the request wins over success and transport errors.
+      controller.signal.throwIfAborted();
+    }
+  }
   async assertEnabled() {
     if (!(await this.status()).enabled)
       throw new OrbitError("ORBIT_DISABLED", "Orbit is disabled for this conversation. Re-enable only at the user's explicit request. Do not switch adapters or scopes to bypass it.");

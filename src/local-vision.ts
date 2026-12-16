@@ -60,8 +60,9 @@ function localRequest(port: number, body: string | undefined, signal: AbortSigna
 
 export const localModelId = z.string().min(1).max(256).regex(/^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]*$/);
 
-export async function listLocalModels(port: number) {
-  const deadline = AbortSignal.timeout(5000);
+export async function listLocalModels(port: number, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(5000);
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const raw = await localRequest(settings.shape.port.parse(port), undefined, deadline);
   deadline.throwIfAborted();
   const list = z.object({ object: z.literal("list"), error: z.null().optional(),

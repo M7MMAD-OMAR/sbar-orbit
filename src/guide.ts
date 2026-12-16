@@ -31,10 +31,10 @@ export async function guideWindow(document: unknown, usage: ConversationUsage) {
     return renderObservation(passiveFrame(frame, target, started));
   } };
   try {
-    const hint = await localVisionTurn(client, target, new AbortController().signal, options, async () => {
+    const hint = await usage.whileEnabled(signal => localVisionTurn(client, target, signal, options, async () => {
       await usage.assertEnabled();
       return true;
-    }, { mode: "guide" });
+    }, { mode: "guide" }));
     if (hint.mode !== "guide") throw new Error("Expected a hint");
     const { width, height, capturedAt } = hint.frame;
     return { ...target, width, height, capturedAt, point: hint.point };

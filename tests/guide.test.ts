@@ -133,3 +133,69 @@ test("guide stream answers before EOF, binds destination and checks consent for 
     expect(captures).toBe(5);
   } finally { proc.kill(); broker.stop(true); model.stop(true); await rm(dir, { recursive: true, force: true }); }
 }, 15000);
+
+test("a pending usage denial wins over a completed response", async () => {
+  const checking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const usage = new ConversationUsage("in-memory-test");
+  let reads = 0;
+  usage.assertEnabled = async () => {
+    if (++reads === 1) return;
+    checking.resolve();
+    await release.promise;
+    throw new Error("Usage revoked");
+  };
+  const result = usage.whileEnabled(async () => {
+    await checking.promise;
+    setImmediate(() => release.resolve());
+    return "late response";
+  });
+  await expect(result).rejects.toThrow("Usage revoked");
+  expect(reads).toBe(2);
+});
+
+test("conversation off cuts pending vision HTTP before headers and during a stalled body", async () => {
+  const { createServer } = await import("node:http");
+  const dir = await mkdtemp(join(tmpdir(), "orbit-abort-"));
+  const socket = join(dir, "broker.sock"), usage = new ConversationUsage("abort-test", dir);
+  const broker = Bun.serve({ unix: socket, fetch() {
+    return Response.json({ ok: true, result: { ...frame(), observation: { mode: "passive-v1", cursorRefresh: "omitted" } } });
+  } });
+  try {
+    for (const verb of ["list", "check", "compare", "--share-window", "--share-stream"]) {
+      let calls = 0;
+      const received = Promise.withResolvers<void>(), closed = Promise.withResolvers<void>();
+      const server = createServer((req, res) => {
+        calls++;
+        req.resume();
+        res.on("close", () => closed.resolve());
+        if (verb !== "list" && verb !== "--share-window") res.write("{\"partial\":");
+        received.resolve();
+      });
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      const addr = server.address();
+      if (!addr || typeof addr === "string") throw new Error("Missing port");
+      const port = addr.port, guide = verb.startsWith("--"), model = "test";
+      const doc = guide ? { ...target, sessionId: crypto.randomUUID(), task: "Locate", port, model,
+        ...(verb === "--share-stream" ? { count: 2 } : {}) }
+        : verb === "list" ? { port } : verb === "compare" ? { port, models: [model, "other"] } : { port, model };
+      await usage.set("on");
+      const proc = Bun.spawn(["bin/sbar-orbit", guide ? "guide" : "vision", verb, "-"], {
+        env: { HOME: dir, PATH: process.env.PATH, ORBIT_SOCKET: socket, ORBIT_USAGE_DIR: dir, ORBIT_CONVERSATION_ID: "abort-test" },
+        stdin: new Blob([JSON.stringify(doc), "\n", verb === "--share-stream" ? JSON.stringify({ task: "next" }) + "\n" : ""]),
+        stdout: "pipe", stderr: "pipe" });
+      try {
+        await Promise.race([received.promise, proc.exited.then(() => { throw new Error("No model request"); })]);
+        const start = performance.now();
+        await usage.set("off");
+        const finished = await Promise.race([Promise.all([closed.promise, proc.exited]).then(() => true),
+          new Promise<boolean>(resolve => setTimeout(() => resolve(false), 1500).unref())]);
+        expect(finished).toBe(true);
+        expect(performance.now() - start).toBeLessThan(1500);
+        expect(await proc.exited).not.toBe(0);
+        expect(await new Response(proc.stdout).text()).toBe("");
+        expect(JSON.parse(await new Response(proc.stderr).text()).error.code).toBe("ORBIT_DISABLED");
+        expect(calls).toBe(1);
+      } finally { proc.kill(); await proc.exited; server.closeAllConnections(); server.close(); }
+    }
+  } finally { broker.stop(true); await rm(dir, { recursive: true, force: true }); }
+}, 15000);

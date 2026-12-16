@@ -23,7 +23,9 @@ printf '%s\n' '{"port":8080,"models":["model-a","model-b"]}' | bin/sbar-orbit vi
 
 Choose 2 to 6 distinct IDs using the same syntax as `list`. Orbit checks only these models, one at a time in input order, on the same loopback server. Each gets the same three charts (up to 18 requests, 30 seconds each). Model loading, caching and test order can affect times.
 
-`results` preserves input order. An invalid reply, mismatched model ID or server failure ends that candidate as `failed`. A valid run with any missed target is `miss`. Three hits without model ID confirmation on every response is `unconfirmed`. Only `eligible` models, with three confirmed hits, compete. `recommendedModel` is the ID with the lowest median latency among them (first in a tie), or `null` if none qualified. Check this field even on a successful exit. Observed conversation off blocks further requests and suppresses output, but does not cancel an in-flight request. It can take up to its 30 second deadline to return. No settings are changed and no guidance starts automatically.
+`results` preserves input order. An invalid reply, mismatched model ID or server failure ends that candidate as `failed`. A valid run with any missed target is `miss`. Three hits without model ID confirmation on every response is `unconfirmed`. Only `eligible` models, with three confirmed hits, compete. `recommendedModel` is the ID with the lowest median latency among them (first in a tie), or `null` if none qualified. Check this field even on a successful exit. No settings are changed and no guidance starts automatically.
+
+For `vision list|check|compare` and both `guide` modes, Orbit rechecks conversation usage roughly every 50 ms during active requests. Observed off or unreadable state aborts the pending local HTTP request, suppresses its result and prevents subsequent requests. This does not retract sent data, guarantee the server stops computing, or interrupt an idle stdin read. A brief off/on between checks can go unnoticed. Session pause and stop are separate from conversation usage.
 
 ## Repeated points without relaunching the CLI
 
