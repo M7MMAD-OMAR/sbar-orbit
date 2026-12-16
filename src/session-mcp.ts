@@ -7,16 +7,20 @@ import { OrbitError } from "./errors";
 import { errorPayload } from "./error-disposition";
 import { McpConversations, orbitConversationShape } from "./mcp-conversation";
 import { renderAct, renderObservation } from "./observation-output";
-import { isReadDeliveryMethod, orbitActionSchema, orbitBatchShape, orbitSnapshotShape } from "./mcp";
+import { isReadDeliveryMethod, orbitActionSchema, orbitBatchShape, orbitSnapshotShape } from "./mcp-contract";
 import { serviceSocketPath } from "./service";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { version } from "../package.json";
 
 const id = z.string().min(1).max(16384);
 
+export function validSessionBinding(sessionId: string) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId);
+}
+
 /** A tool surface fixed to one already created Orbit session. */
 export function createSessionMcpServer(socket: string, sessionId: string, identity?: ClientIdentity) {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId))
+  if (!validSessionBinding(sessionId))
     throw new OrbitError("INVALID_REQUEST", "A session adapter needs an Orbit session ID");
   const conversations = new McpConversations(socket, identity);
   const server = new McpServer({ name: "sbar-orbit-session", version }, {

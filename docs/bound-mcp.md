@@ -1,0 +1,13 @@
+# One Orbit session over stdio MCP
+
+A trusted host first creates an authorized native session using the normal handoff flow. Launch a separate adapter for that session and conversation. Use the same actual host thread ID as at handoff. Do not save live session IDs in shared configuration.
+
+```sh
+ORBIT_SESSION_ID="$session_uuid" ORBIT_CONVERSATION_ID="$thread_id" sbar-orbit mcp --bound
+```
+
+Use `mcp` and `--bound` as separate arguments. Pass the broker socket in `ORBIT_SOCKET` when not using the default. The host can use any model that supports the required tool calls and observation format. No model credentials are needed by Orbit. The host decides where screenshots and text go; a remote model is not local processing.
+
+Expect only `orbit_observe`, `orbit_act`, `orbit_journal`, `orbit_narrow`, `orbit_pause`, `orbit_resume` and `orbit_stop`. Check the inventory before exposing it to a model, especially with older launchers that ignore flags. Do not also provide global MCP or shell access if relying on this restricted tool list. A fixed session is not read-only: actions can change or close the authorized application. Binding is routing, not broker authorization, an OS sandbox or continuous window isolation. Conversation off still applies.
+
+Missing or malformed bindings, unknown arguments, and a session variable without the flag fail at startup. For the full adapter use `sbar-orbit mcp` with `ORBIT_SESSION_ID` unset. Never retry a failed bound startup in global mode.

@@ -7,6 +7,10 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createSessionMcpServer } from "../src/session-mcp";
 
+const launcher = process.platform === "win32"
+  ? { command: process.execPath, args: [resolve("src/mcp.ts")] }
+  : { command: resolve("bin/sbar-orbit"), args: ["mcp"] };
+
 test("session adapter fixes every call to its own Orbit session", async () => {
   const root = await mkdtemp(join(tmpdir(), "orbit-bound-mcp-"));
   const socket = join(root, "broker.sock");
@@ -20,8 +24,8 @@ test("session adapter fixes every call to its own Orbit session", async () => {
   const connect = async (sessionId: string) => {
     const client = new Client({ name: "bound-session-test", version: "1" });
     clients.push(client);
-    await client.connect(new StdioClientTransport({ command: process.execPath,
-      args: [resolve("src/session-mcp.ts")], cwd: process.cwd(),
+    await client.connect(new StdioClientTransport({ command: launcher.command,
+      args: [...launcher.args, "--bound"], cwd: process.cwd(),
       env: { ORBIT_SOCKET: socket, ORBIT_SESSION_ID: sessionId,
         ORBIT_USAGE_DIR: join(root, "usage") }, stderr: "pipe" }));
     return client;
@@ -57,4 +61,19 @@ test("session adapter fixes every call to its own Orbit session", async () => {
 
 test("session adapter refuses an invalid binding", () => {
   expect(() => createSessionMcpServer("/tmp/broker.sock", "not-a-session")).toThrow();
+});
+
+test("launcher never falls through to global MCP for invalid bound requests", async () => {
+  for (const [args, session] of [
+    [["--bound"], ""], [["--bound"], "bad"], [["--bound", "extra"], crypto.randomUUID()],
+    [["--boun"], crypto.randomUUID()], [[], crypto.randomUUID()],
+  ] as const) {
+    const child = Bun.spawn([launcher.command, ...launcher.args, ...args], {
+      env: { ...process.env, ORBIT_SESSION_ID: session, ORBIT_SOCKET: "/tmp/unused.sock" },
+      stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    expect(await child.exited).toBe(2);
+    expect(await new Response(child.stdout).text()).toBe("");
+    expect(await new Response(child.stderr).text()).toContain("mcp [--bound]");
+  }
 });
