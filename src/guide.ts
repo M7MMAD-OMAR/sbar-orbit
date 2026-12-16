@@ -33,15 +33,42 @@ export async function guideWindow(document: unknown, usage: ConversationUsage) {
     generation = z.object({ guidanceGeneration: z.string().uuid() }).parse(frame).guidanceGeneration;
     return renderObservation(passiveFrame(frame, target, started));
   } };
-  try {
-    const hint = await usage.whileEnabled(signal => localVisionTurn(client, target, signal, options, async () => {
-      await usage.assertEnabled();
-      return true;
-    }, { mode: "guide" }));
-    if (hint.mode !== "guide" || !generation) throw new Error("Expected a bound hint");
-    await usage.assertEnabled();
-    const status = await call(socket, "session.observe", { ...watch, guidance: generation });
+  const confirm = async (generation: string, signal: AbortSignal) => {
+    const status = await call(socket, "session.observe", { ...watch, guidance: generation },
+      AbortSignal.any([signal, AbortSignal.timeout(1500)]));
     z.object({ activeGeneration: z.literal(generation) }).strict().parse(status);
+  };
+  try {
+    const hint = await usage.whileEnabled(async allowed => {
+      const interrupted = new AbortController();
+      const signal = AbortSignal.any([allowed, interrupted.signal]);
+      let timer: ReturnType<typeof setTimeout> | undefined, pending: Promise<void> | undefined;
+      let done = false;
+      // Schedule only after sharing approval. Keep usage checks independent of slow IPC.
+      const monitor = (epoch: string) => {
+        timer = setTimeout(() => {
+          pending = confirm(epoch, signal).then(() => {
+            if (!done && !signal.aborted) monitor(epoch);
+          }, error => interrupted.abort(error));
+        }, 75);
+      };
+      try {
+        return await localVisionTurn(client, target, signal, options, async () => {
+          await usage.assertEnabled();
+          if (!generation || done || signal.aborted) return false;
+          monitor(generation);
+          return true;
+        }, { mode: "guide" });
+      } finally {
+        done = true;
+        clearTimeout(timer);
+        await pending;
+        interrupted.signal.throwIfAborted();
+      }
+    });
+    if (hint.mode !== "guide" || !generation) throw new Error("Expected a bound hint");
+    const epoch = generation;
+    await usage.whileEnabled(signal => confirm(epoch, signal));
     await usage.assertEnabled();
     const { width, height, capturedAt } = hint.frame;
     return { ...target, width, height, capturedAt, point: hint.point };

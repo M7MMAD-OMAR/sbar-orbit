@@ -172,11 +172,18 @@ test("conversation off cuts pending vision HTTP before headers and during a stal
   const { createServer } = await import("node:http");
   const dir = await mkdtemp(join(tmpdir(), "orbit-abort-"));
   const socket = join(dir, "broker.sock"), usage = new ConversationUsage("abort-test", dir);
-  const broker = Bun.serve({ unix: socket, fetch() {
+  const checking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let stall = false;
+  const broker = Bun.serve({ unix: socket, async fetch(req) {
+    if ((await req.json()).params.guidance === guidanceGeneration) {
+      if (stall) { checking.resolve(); await release.promise; }
+      return Response.json({ ok: true, result: { activeGeneration: guidanceGeneration } });
+    }
     return Response.json({ ok: true, result: { ...frame(), observation: { mode: "passive-v1", cursorRefresh: "omitted" } } });
   } });
   try {
     for (const verb of ["list", "check", "compare", "--share-window", "--share-stream"]) {
+      stall = verb === "--share-stream";
       let calls = 0;
       const received = Promise.withResolvers<void>(), closed = Promise.withResolvers<void>();
       const server = createServer((req, res) => {
@@ -200,6 +207,9 @@ test("conversation off cuts pending vision HTTP before headers and during a stal
         stdout: "pipe", stderr: "pipe" });
       try {
         await Promise.race([received.promise, proc.exited.then(() => { throw new Error("No model request"); })]);
+        // Even when the broker stalls during an inference check, off must still interrupt HTTP.
+        if (verb === "--share-stream") await Promise.race([checking.promise,
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("No session check")), 2000).unref())]);
         const start = performance.now();
         await usage.set("off");
         const finished = await Promise.race([Promise.all([closed.promise, proc.exited]).then(() => true),
@@ -212,5 +222,5 @@ test("conversation off cuts pending vision HTTP before headers and during a stal
         expect(calls).toBe(1);
       } finally { proc.kill(); await proc.exited; server.closeAllConnections(); server.close(); }
     }
-  } finally { broker.stop(true); await rm(dir, { recursive: true, force: true }); }
+  } finally { release.resolve(); broker.stop(true); await rm(dir, { recursive: true, force: true }); }
 }, 15000);
