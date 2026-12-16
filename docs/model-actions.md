@@ -1,5 +1,20 @@
 # Computer turns in a Bun host
 
+## Check a local server before sharing a window
+
+Use a trusted server you already run. Set `ORBIT_CONVERSATION_ID` to the active thread and replace port 8080 with its actual port. These commands do not scan ports, open windows, contact the broker or download models. A server may load weights when asked to infer.
+
+```sh
+printf '%s\n' '{"port":8080}' | bin/sbar-orbit vision list -
+printf '%s\n' '{"port":8080,"model":"your-model-id"}' | bin/sbar-orbit vision check -
+```
+
+`list` requests `GET /v1/models` once on IPv4 loopback. It returns unique IDs, not a claim that those models can see images. The list must fit 64 KiB and contain at most 512 conventional ASCII identifiers. You can skip listing if you already know the ID.
+
+`check` sends three synthetic 480 x 320 PNGs sequentially through the same guide protocol, each with a 30 second HTTP deadline. It asks for the center of a red square on white. `hits` counts points inside the 64 x 64 target; `samples` shows each pixel error and elapsed milliseconds. `medianMs` includes HTTP, server processing and parsing, but not CLI startup, chart generation or desktop capture. The first sample may include model loading. A successful command can report zero hits. Invalid replies stop the check. This is a compatibility check, not a desktop performance benchmark or permission to automate.
+
+For all local chat requests, a returned model ID must match the requested ID exactly. Use the canonical name if the server resolves aliases. Each check sample includes `reportedModel`, or `null` if the server omitted it. This is a server assertion, not proof of which weights ran.
+
 ## Ask for one point from the CLI
 
 From a checkout, use the same conversation that owns the acknowledged session. Replace all placeholders with your own identifiers and trusted local server settings. `--share-window` authorizes sending **one full window image and the task text** to that listener. Do not pass untrusted model output as this document.

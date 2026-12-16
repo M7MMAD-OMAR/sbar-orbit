@@ -21,17 +21,20 @@ async function decision(signal: AbortSignal, ask: () => Promise<boolean>) {
   })]); } finally { signal.removeEventListener("abort", abort); }
 }
 const completion = z.object({ object: z.literal("chat.completion"), id: z.string().regex(/^[A-Za-z0-9_.:-]{1,256}$/),
+  model: z.string().min(1).max(256).optional(),
   error: z.null().optional(), choices: z.tuple([z.object({ index: z.literal(0), finish_reason: z.literal("stop"),
     message: z.object({ role: z.literal("assistant"), content: z.string().min(1), refusal: z.null().optional(),
       tool_calls: z.tuple([]).nullish(), function_call: z.null().optional() }) })]) });
 
 // Fixed IP and path. No environment proxy, redirect, automatic retry or provider credentials.
-function post(port: number, body: string, signal: AbortSignal): Promise<unknown> {
+function localRequest(port: number, body: string | undefined, signal: AbortSignal): Promise<unknown> {
   const limit = 65536;
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const req = request({ hostname: "127.0.0.1", port, path: "/v1/chat/completions", method: "POST", agent: false,
-      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } }, res => {
+    const route = body === undefined ? { path: "/v1/models", method: "GET" } : {
+      path: "/v1/chat/completions", method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } };
+    const req = request({ hostname: "127.0.0.1", port, agent: false, ...route }, res => {
       const chunks: Buffer[] = [];
       let size = 0;
       res.on("error", reject);
@@ -55,6 +58,17 @@ function post(port: number, body: string, signal: AbortSignal): Promise<unknown>
   });
 }
 
+export async function listLocalModels(port: number) {
+  const deadline = AbortSignal.timeout(5000);
+  const raw = await localRequest(settings.shape.port.parse(port), undefined, deadline);
+  deadline.throwIfAborted();
+  const id = z.string().min(1).max(256).regex(/^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]*$/);
+  const list = z.object({ object: z.literal("list"), error: z.null().optional(),
+    data: z.array(z.object({ id })).max(512) }).safeParse(raw);
+  if (!list.success) throw new Error("Invalid local model list");
+  return [...new Set(list.data.data.map(item => item.id))];
+}
+
 /** One local multimodal chat completion. Guidance never invokes orbit_act. */
 export async function localVisionTurn(client: Parameters<typeof beginComputerTurn>[0],
   target: Parameters<typeof beginComputerTurn>[1], signal: AbortSignal, config: z.input<typeof settings>,
@@ -75,9 +89,11 @@ export async function localVisionTurn(client: Parameters<typeof beginComputerTur
       { type: "image_url", image_url: { url: `data:image/png;base64,${frame.data}` } }] },
   ] });
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs)]);
-  const parsed = completion.safeParse(await post(options.port, body, deadline));
+  const parsed = completion.safeParse(await localRequest(options.port, body, deadline));
   deadline.throwIfAborted();
   if (!parsed.success) throw new Error("Rejected local chat completion");
+  if (parsed.data.model !== undefined && parsed.data.model !== options.model)
+    throw new Error("Unexpected local model identifier");
   let proposal: unknown;
   try { proposal = JSON.parse(parsed.data.choices[0].message.content); }
   catch { throw new Error("Invalid local proposal"); }
@@ -85,7 +101,7 @@ export async function localVisionTurn(client: Parameters<typeof beginComputerTur
     const point = z.object({ x: z.number().int().nonnegative().lt(frame.width),
       y: z.number().int().nonnegative().lt(frame.height) }).strict().safeParse(proposal);
     if (!point.success) throw new Error("No valid point");
-    return { mode: op.mode, point: point.data, frame };
+    return { mode: op.mode, point: point.data, frame, reportedModel: parsed.data.model ?? null };
   }
   const supported = z.union([z.object({ type: z.enum(["move", "type"]) }).passthrough(),
     z.object({ type: z.literal("click"), button: z.literal("left") }).passthrough()]);

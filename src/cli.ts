@@ -191,7 +191,15 @@ const [command, verb, arg, fourth] = process.argv.slice(2);
 try {
   const usage = new ConversationUsage(command === "usage" ? arg : undefined);
   if (command !== "usage" && command !== "serve" && command !== "native-settings" && command !== "native-prepare" && command !== "native-plugin" && command !== "native-refresh" && command !== "native-check" && command !== "native-leases") await usage.assertEnabled();
-  if (command === "guide") {
+  if (command === "vision") {
+    if (owner || mine || !usage.conversationId || invocationArguments.length !== 3 || arg !== "-"
+        || (verb !== "list" && verb !== "check"))
+      throw new OrbitError("INVALID_REQUEST", "Set ORBIT_CONVERSATION_ID and use vision list|check - with JSON on stdin");
+    const { inspectVision } = await import("./vision-check");
+    const result = await inspectVision(verb, await actionDocument(arg), usage);
+    await usage.assertEnabled();
+    await writeCliOutput({ ok: true, result });
+  } else if (command === "guide") {
     if (owner || invocationArguments.length !== 3 || verb !== "--share-window" || arg !== "-" || mine)
       throw new OrbitError("INVALID_REQUEST", "Use guide --share-window - with JSON on stdin, without owner privileges");
     if (!usage.conversationId) throw new OrbitError("CONVERSATION_REQUIRED", "Set ORBIT_CONVERSATION_ID for guidance");
