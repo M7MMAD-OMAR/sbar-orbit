@@ -26,7 +26,7 @@ test("session adapter fixes every call to its own Orbit session", async () => {
     clients.push(client);
     await client.connect(new StdioClientTransport({ command: launcher.command,
       args: [...launcher.args, "--bound"], cwd: process.cwd(),
-      env: { ORBIT_SOCKET: socket, ORBIT_SESSION_ID: sessionId,
+      env: { ORBIT_SOCKET: socket, ORBIT_SESSION_ID: sessionId, ORBIT_CONVERSATION_ID: "fixture-thread",
         ORBIT_USAGE_DIR: join(root, "usage") }, stderr: "pipe" }));
     return client;
   };
@@ -63,13 +63,26 @@ test("session adapter refuses an invalid binding", () => {
   expect(() => createSessionMcpServer("/tmp/broker.sock", "not-a-session")).toThrow();
 });
 
+test("standalone session adapter also refuses a missing host conversation", async () => {
+  const child = Bun.spawn([process.execPath, resolve("src/session-mcp.ts")], {
+    env: { ORBIT_SESSION_ID: crypto.randomUUID(), ORBIT_SOCKET: "/tmp/unused.sock" },
+    stdin: "ignore", stdout: "pipe", stderr: "pipe",
+  });
+  expect(await child.exited).toBe(2);
+  expect(await new Response(child.stdout).text()).toBe("");
+  expect(await new Response(child.stderr).text()).toContain("fixed host conversation");
+});
+
 test("launcher never falls through to global MCP for invalid bound requests", async () => {
-  for (const [args, session] of [
+  for (const [args, session, thread = "fixture-thread"] of [
+    [["--bound"], crypto.randomUUID(), null],
+    [["--bound"], crypto.randomUUID(), ""], [["--bound"], crypto.randomUUID(), " padded"],
     [["--bound"], ""], [["--bound"], "bad"], [["--bound", "extra"], crypto.randomUUID()],
     [["--boun"], crypto.randomUUID()], [[], crypto.randomUUID()],
   ] as const) {
     const child = Bun.spawn([launcher.command, ...launcher.args, ...args], {
-      env: { ...process.env, ORBIT_SESSION_ID: session, ORBIT_SOCKET: "/tmp/unused.sock" },
+      env: { ...process.env, ORBIT_CONVERSATION_ID: thread ?? undefined, ORBIT_SESSION_ID: session,
+        T3CODE_THREAD_ID: undefined, CODEX_THREAD_ID: undefined, HERMES_SESSION_ID: undefined, ORBIT_SOCKET: "/tmp/unused.sock" },
       stdin: "ignore", stdout: "pipe", stderr: "pipe",
     });
     expect(await child.exited).toBe(2);

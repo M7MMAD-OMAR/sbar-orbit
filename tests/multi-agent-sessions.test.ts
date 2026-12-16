@@ -7,6 +7,9 @@ import { NativeBackend } from "../src/hyprland";
 import { OrbitError } from "../src/errors";
 import { ownerCredentialPath, processStart, readOwnerCredential, resolveCaller, type ClientIdentity, type ProcessProbe } from "../src/caller";
 import type { SessionOptions } from "../src/session";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ConversationUsage } from "../src/conversation-usage";
 
 /**
  * Two agents on one broker, over the real socket, with a fake native backend. Each agent is a real
@@ -58,6 +61,44 @@ const handoff = (workspace: number, task: string, extra: Record<string, unknown>
   ({ backend: "native", handoff: { workspace }, agentName: "Test", taskName: task, ...extra });
 const code = async (promise: Promise<unknown>) => promise.then(() => "ok", (error: OrbitError) => `${error.code}: ${error.message}`);
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+test("bound MCP reconnects to its conversation, refuses foreign control and stops only its own session", async () => {
+  const { held } = fakeNative();
+  const { socket } = await broker();
+  const thread = crypto.randomUUID();
+  const usageRoot = join(socket, "..", "usage");
+  const usage = new ConversationUsage(thread, usageRoot);
+  const a = agent(thread, "Host");
+  const { sessionId } = await call(socket, "session.create", handoff(21, "Bound test"), undefined, a.identity) as { sessionId: string };
+  const connect = async (conversationId: string) => {
+    const client = new Client({ name: "test", version: "1" });
+    cleanups.push(() => client.close());
+    await client.connect(new StdioClientTransport({ command: process.execPath,
+      args: [resolve("src/mcp.ts"), "--bound"], stderr: "pipe",
+      env: { ORBIT_SOCKET: socket, ORBIT_SESSION_ID: sessionId, ORBIT_CONVERSATION_ID: conversationId,
+        ORBIT_USAGE_DIR: usageRoot },
+    }));
+    return (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
+  };
+  const other = await connect(crypto.randomUUID());
+  for (const name of ["orbit_stop", "orbit_pause", "orbit_journal"]) {
+    const denied = await other(name);
+    expect(denied.isError).toBe(true);
+    expect(JSON.stringify(denied.content)).toContain("SESSION_NOT_OWNED");
+  }
+  const override = await other("orbit_stop", { conversationId: thread });
+  expect(override.isError).toBe(true);
+  expect(JSON.stringify(override.content)).toContain("INVALID_REQUEST");
+  expect(held.has(21)).toBe(true);
+  const mine = await connect(thread);
+  expect((await mine("orbit_pause")).isError).not.toBe(true);
+  await usage.set("off");
+  expect((await mine("orbit_resume")).structuredContent).toMatchObject({ code: "ORBIT_DISABLED" });
+  await usage.set("on");
+  expect((await mine("orbit_resume")).isError).not.toBe(true);
+  expect((await mine("orbit_stop")).isError).not.toBe(true);
+  expect(held.has(21)).toBe(false);
+}, 15000);
 
 test("each agent sees its own sessions in full and the other as a summary with nothing to act with", async () => {
   fakeNative();

@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { call, callPatient } from "./ipc";
-import { configureCaller, type ClientIdentity } from "./caller";
+import { configureCaller, hostConversationId, isCanonicalConversationId, type ClientIdentity } from "./caller";
 import { OrbitError } from "./errors";
 import { errorPayload } from "./error-disposition";
 import { McpConversations, orbitConversationShape } from "./mcp-conversation";
@@ -77,9 +77,9 @@ export function createSessionMcpServer(socket: string, sessionId: string, identi
 
 if (import.meta.main) {
   const sessionId = process.env.ORBIT_SESSION_ID;
-  if (!sessionId) {
-    console.error("ORBIT_SESSION_ID is required");
-    process.exit(1);
+  if (!sessionId || !validSessionBinding(sessionId) || !isCanonicalConversationId(hostConversationId())) {
+    console.error("A valid ORBIT_SESSION_ID and a fixed host conversation ID are required");
+    process.exit(2);
   }
   let socket;
   try { socket = process.env.ORBIT_SOCKET || serviceSocketPath(); }

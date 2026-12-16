@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { call, callPatient } from "./ipc";
-import { configureCaller, type ClientIdentity } from "./caller";
+import { configureCaller, hostConversationId, isCanonicalConversationId, type ClientIdentity } from "./caller";
 import { errorPayload, preflightDisposition } from "./error-disposition";
 import { OrbitError } from "./errors";
 import { McpConversations, orbitConversationShape } from "./mcp-conversation";
@@ -137,8 +137,11 @@ if (import.meta.main) {
   const bound = args.length === 1 && args[0] === "--bound";
   const sessionId = process.env.ORBIT_SESSION_ID ?? "";
   // A host that dropped the flag must not silently gain global tools.
-  if (bound ? !validSessionBinding(sessionId) : args.length > 0 || process.env.ORBIT_SESSION_ID !== undefined) {
-    console.error("Usage: sbar-orbit mcp [--bound] (bound mode requires ORBIT_SESSION_ID as a UUID)");
+  const valid = bound
+    ? validSessionBinding(sessionId) && isCanonicalConversationId(hostConversationId())
+    : args.length === 0 && process.env.ORBIT_SESSION_ID === undefined;
+  if (!valid) {
+    console.error("Usage: sbar-orbit mcp [--bound] (bound mode requires ORBIT_SESSION_ID as a UUID and ORBIT_CONVERSATION_ID or a host thread ID)");
     process.exit(2);
   }
   // The managed broker's socket when nothing names another, which is what `cli.ts` and `status.ts`
