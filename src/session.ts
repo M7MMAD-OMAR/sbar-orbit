@@ -46,6 +46,7 @@ interface Session {
   orphan?: { at: number; timer?: ReturnType<typeof setTimeout> };
   forcedClosed?: boolean;
   tail: Promise<unknown>; paused?: Promise<unknown>; closing?: Promise<unknown>; releasing?: Promise<void>;
+  personHold?: boolean; resuming?: symbol;
   requests: Map<string, { fingerprint: string; result: Promise<unknown> }>;
   policy: SessionPolicy; journal: JournalEntry[]; journalPath: string; tainted: boolean;
 }
@@ -842,8 +843,12 @@ export class Sessions {
     } else if (typeof session.ownerId === "string" && session.ownerId.startsWith("conv:"))
       await new ConversationUsage(session.ownerId.slice(5)).assertEnabled();
   }
+  private checkPersonHold(session: Session) {
+    if (session.personHold) throw new OrbitError("PAUSED", "Paused by the person. Wait for them to resume.", undefined, refusedDisposition);
+  }
   /** Refuse synchronously at admission, then re-decide current authority at queue dispatch. */
   private admit(session: Session, action: { type: string }, destination: string | undefined, method: string | undefined, methodIsImplied: boolean, inputLength: number | undefined, requestId: string, atDispatch = false): () => Promise<unknown> {
+    if (atDispatch) this.checkPersonHold(session);
     const record = (decision: ReturnType<typeof decide>, decidedBy?: string, after?: SessionPolicy) => {
       void this.record(session, journalEntry({
         at: new Date().toISOString(), requestId,
@@ -899,6 +904,7 @@ export class Sessions {
         pending, tail: session.journal.slice(-20), reason: decision.reason, ruleId: decision.ruleId,
       });
       this.ensureOpen(session);
+      this.checkPersonHold(session);
       // The advisor judged one exact policy. A late answer cannot restore removed authority.
       const current = decide(session.policy, action.type, destination, method, methodIsImplied);
       if (current.outcome === "deny") return refuse(current);
@@ -1108,6 +1114,9 @@ export class Sessions {
   /** Pause, shared by the pause request and by an adapter that disappeared. */
   private pause(session: Session) {
     this.revokeSessionReadViews(session);
+    // An older pause acknowledgement predates this resume. Send a fresh pause
+    // to the worker and invalidate the outstanding reply, even if already paused.
+    if (session.resuming) { session.resuming = undefined; session.paused = undefined; }
     if (!session.paused) {
       session.state = "pausing";
       session.paused = session.tail.then(async () => {
@@ -1415,19 +1424,37 @@ export class Sessions {
     this.ensureOpen(session);
     // Presence is what a desktop indicator polls, so it must not cost a frame or wait behind an action.
     if (request.method === "session.presence") return session.backend.presence().catch(error => { this.ensureOpen(session); throw error; });
+    const person = caller.role === "owner" && caller.verified && caller.kind !== "internal";
     if (request.method === "session.control") {
+      if (!person) this.checkPersonHold(session);
       if (session.state !== "paused") throw new OrbitError("NOT_PAUSED", "Pause and wait for acknowledgement before manual input");
-      return this.enqueue(session, () => this.track(session, "human", String(record(params.input).type), () => session.backend.control(params.input)));
+      return this.enqueue(session, () => {
+        if (!person) this.checkPersonHold(session);
+        return this.track(session, "human", String(record(params.input).type), () => session.backend.control(params.input));
+      });
     }
-    if (request.method === "session.pause") return this.pause(session);
+    if (request.method === "session.pause") {
+      if (person && !session.personHold) {
+        session.personHold = true;
+        // Manual controls may have entered the queue since the agent paused.
+        if (session.state === "paused") session.paused = undefined;
+      }
+      return this.pause(session);
+    }
     if (request.method === "session.resume") {
+      if (!person) this.checkPersonHold(session);
       if (session.state === "pausing") throw new OrbitError("PAUSED", "Wait for pause acknowledgement before resuming");
-      if (session.backend instanceof NativeBackend) await session.backend.resumeLease();
-      this.ensureOpen(session);
-      // Other requests can change the state while the native response is pending.
-      if ((session.state as State) === "pausing") throw new OrbitError("PAUSED", "A newer pause is awaiting acknowledgement");
-      session.state = "running"; session.paused = undefined;
-      return this.info(session);
+      if (session.resuming) throw new OrbitError("PAUSED", "A resume request is already pending");
+      const token = session.resuming = Symbol();
+      try {
+        if (session.backend instanceof NativeBackend) await session.backend.resumeLease();
+        this.ensureOpen(session);
+        if (session.resuming !== token) throw new OrbitError("PAUSED", "A newer pause superseded this resume");
+        session.state = "running"; session.paused = undefined; session.personHold = false;
+        return this.info(session);
+      } finally {
+        if (session.resuming === token) session.resuming = undefined;
+      }
     }
     const decision = decide(session.policy, "observe");
     if (decision.outcome === "deny") {

@@ -254,6 +254,23 @@ test("a caller that returns inside the grace period keeps its sessions, paused u
   expect(await call(socket, "session.resume", { sessionId: mine.sessionId }, undefined, second.identity)).toMatchObject({ state: "running" });
 });
 
+test("owner pause upgrades an agent pause and only the person can release it", async () => {
+  fakeNative();
+  const { socket } = await broker();
+  const { identity } = agent("conv-a", "Agent");
+  const owner = { claim: identity.claim, ownerToken: readOwnerCredential(socket) };
+  const { sessionId } = await call(socket, "session.create", handoff(21, "Pause"), undefined, identity) as { sessionId: string };
+  const run = (method: string, who = identity) => call(socket, method, { sessionId }, undefined, who);
+  await run("session.pause");
+  await run("session.pause", owner);
+  await run("session.pause");
+  expect(await code(run("session.resume"))).toStartWith("PAUSED:");
+  expect(await code(run("session.control"))).toStartWith("PAUSED:");
+  expect(await run("session.resume", owner)).toMatchObject({ state: "running" });
+  await run("session.pause");
+  expect(await run("session.resume")).toMatchObject({ state: "running" });
+});
+
 for (const forced of [false, true]) test(`owner stop fences queued input and late replies (${forced ? "deadline" : "normal"})`, async () => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const queued = Promise.withResolvers<void>(), closing = Promise.withResolvers<void>();

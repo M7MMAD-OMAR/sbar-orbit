@@ -31,8 +31,8 @@ function fixture(policy: SessionPolicy = { ...nativeApplicationPolicy }) {
   const sessions = Object.create(Sessions.prototype) as Sessions;
   Reflect.set(sessions, "sessions", new Map([[session.id, session]]));
   Reflect.set(sessions, "record", async (_session: unknown, entry: JournalEntry) => { session.journal.push(entry); });
-  const request = async (method: string, params: Record<string, unknown> = {}) =>
-    Reflect.apply(Reflect.get(Sessions.prototype, "dispatchRequest"), sessions, [{ method, params: { sessionId: session.id, ...params } }, internalCaller]);
+  const request = async (method: string, params: Record<string, unknown> = {}, caller = internalCaller) =>
+    Reflect.apply(Reflect.get(Sessions.prototype, "dispatchRequest"), sessions, [{ method, params: { sessionId: session.id, ...params } }, caller]);
   const narrowTo = (allow: ActionClass[]) => request("session.narrow", { allow });
   return { sessions, session, effects, hooks, request, narrowTo };
 }
@@ -200,6 +200,44 @@ test("pause during click-focus settle never dispatches the next batch input", as
   const response = record(await result), receipts = response.receipts as unknown[];
   expect(receipts.map(value => record(value).status)).toEqual(["ok", "not-attempted"]);
   expect(f.effects).toEqual(["click"]);
+});
+
+test("person pause drains active manual control and cancels queued control on upgrade", async () => {
+  const f = fixture(), gate = deferred<void>(), entered = deferred<void>();
+  const person = { ...internalCaller, kind: "cli" as const, id: "owner" };
+  Object.assign(f.session.backend, { control: async () => {
+    f.effects.push("control"); entered.resolve(undefined); await gate.promise;
+  } });
+  await f.request("session.pause");
+  const active = f.request("session.control", { input: key });
+  await entered.promise;
+  const queued = f.request("session.control", { input: key });
+  const paused = f.request("session.pause", {}, person);
+  try {
+    expect(f.session.state).toBe("pausing");
+    await expect(f.request("session.resume", {}, person)).rejects.toMatchObject({ code: "PAUSED" });
+  } finally { gate.resolve(undefined); }
+  await active;
+  await expect(queued).rejects.toMatchObject({ code: "PAUSED" });
+  await paused;
+  expect(f.effects).toEqual(["control"]);
+});
+
+test("person pause cancels an outstanding advisor allow and the single action behind it", async () => {
+  const advisor = await advisorFixture(), f = fixture(advisor.policy);
+  const person = { ...internalCaller, kind: "cli" as const, id: "owner" };
+  try {
+    const first = f.sessions.act(input("consult", { action: key }));
+    const second = f.sessions.act(input("queued", { action: { ...target, type: "text", text: "test" } }));
+    const results = Promise.allSettled([first, second]);
+    await waitForFile(advisor.ready);
+    const paused = f.request("session.pause", {}, person);
+    await advisor.release();
+    await paused;
+    expect(f.effects).toEqual([]);
+    expect(await results).toMatchObject(["consult", "queued"].map(() => ({ status: "rejected", reason: { code: "PAUSED" } })));
+    expect(f.session.journal.some(entry => entry.outcome === "allow")).toBe(false);
+  } finally { await advisor.cleanup(); }
 });
 
 test("pause still drains previously admitted single action rather than cancelling accepted work", async () => {

@@ -13,7 +13,7 @@ test("existing handoff requires a workspace and paired exact window identity", (
   expect(() => parseHandoff({ workspace: 8, pid: 123 })).toThrow();
 });
 
-test("stop wins while a native resume response is pending", async () => {
+for (const method of ["session.stop", "session.pause"]) test(`${method} wins while a native resume response is pending`, async () => {
   const sessions = new Sessions(await createWorkspaceDirectory("handoff-resume-stop"), undefined, undefined, { planPath: "/fixture/host.json", controlDirectory: "/fixture/control" });
   const run = (method: string, params: unknown) => sessions.dispatch({ method, params });
   const create = spyOn(NativeBackend, "create").mockResolvedValue(Object.assign(Object.create(NativeBackend.prototype), {
@@ -25,8 +25,9 @@ test("stop wins while a native resume response is pending", async () => {
   const session = sessions["get"](created.sessionId);
   const original = session.backend;
   const started = Promise.withResolvers<void>(), response = Promise.withResolvers<void>();
+  let pauses = 0;
   session.backend = Object.assign(Object.create(NativeBackend.prototype) as NativeBackend, {
-    close: () => original.close(), pauseLease: async () => {},
+    close: () => original.close(), pauseLease: async () => { pauses++; },
     resumeLease: async () => { started.resolve(); await response.promise; },
   });
   try {
@@ -34,10 +35,12 @@ test("stop wins while a native resume response is pending", async () => {
     const resume = run("session.resume", created);
     const outcome = resume.then(value => value, error => error);
     await started.promise;
-    await run("session.stop", created);
+    await expect(run("session.resume", created)).rejects.toMatchObject({ code: "PAUSED" });
+    await run(method, created);
+    if (method === "session.pause") expect(pauses).toBe(2);
     response.resolve();
-    expect(await outcome).toMatchObject({ code: "SESSION_CLOSED" });
-    expect(session.state).toBe("closed");
+    expect(await outcome).toMatchObject({ code: method === "session.stop" ? "SESSION_CLOSED" : "PAUSED" });
+    expect(session.state).toBe(method === "session.stop" ? "closed" : "paused");
   } finally { response.resolve(); await sessions.close(); }
 });
 
