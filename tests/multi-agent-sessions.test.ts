@@ -27,7 +27,7 @@ function agent(conversationId: string, host: string) {
 }
 
 /** The plugin's lease table in miniature: one holder per workspace, refused with the plugin's own wording. */
-function fakeNative(hang = false) {
+function fakeNative(hang = false, hooks?: { parsed(x: unknown): void; send(x: number): Promise<void>; closing(): void }) {
   const held = new Map<number, string>();
   const closed: string[] = [];
   let counter = 0;
@@ -41,11 +41,14 @@ function fakeNative(hang = false) {
       capabilities: ["click"], surface: { width: 10, height: 10 },
       handoff: { workspace: handoff.workspace, appId, selectedWindowId: windowId, scope: "entire-wayland-client", clipboard: "shared", pointer: { x: 1, y: 1 },
         windows: [{ appId, windowId, title: `App ${handoff.workspace}`, width: 10, height: 10 }] },
-      parseAction: (value: Record<string, unknown>) => ({ ...value }),
-      act: async (action: { type: string }) => ({ response: "ok", type: action.type }),
+      parseAction: (value: Record<string, unknown>) => { hooks?.parsed(value.x); return { ...value }; },
+      act: async (action: { type: string; x: number }) => {
+        await hooks?.send(action.x);
+        return { response: "ok", type: action.type };
+      },
       presence: async () => ({ title: "fake" }),
       onClose() {},
-      close: async () => { if (hang) await new Promise(() => {}); held.delete(handoff.workspace); closed.push(appId); },
+      close: async () => { hooks?.closing(); if (hang) await new Promise(() => {}); held.delete(handoff.workspace); closed.push(appId); },
     };
   }) as never);
   cleanups.push(() => spy.mockRestore());
@@ -249,6 +252,53 @@ test("a caller that returns inside the grace period keeps its sessions, paused u
   await delay(1500);
   expect(closed.length).toBe(0);
   expect(await call(socket, "session.resume", { sessionId: mine.sessionId }, undefined, second.identity)).toMatchObject({ state: "running" });
+});
+
+for (const forced of [false, true]) test(`owner stop fences queued input and late replies (${forced ? "deadline" : "normal"})`, async () => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const queued = Promise.withResolvers<void>(), closing = Promise.withResolvers<void>();
+  const sent: number[] = [], repaired: string[] = [];
+  const { held } = fakeNative(false, {
+    parsed: x => { if (x === 4) queued.resolve(); },
+    send: async x => {
+      sent.push(x);
+      if (x === 1) { entered.resolve(); await release.promise; }
+    },
+    closing: () => closing.resolve(),
+  });
+  const { socket } = await broker({ closeDeadlineMs: forced ? 40 : 3000,
+    releaseLease: async id => { repaired.push(id); } });
+  const a = agent("conv-a", "Agent"), b = agent("conv-b", "Other");
+  const owner = { claim: b.identity.claim, ownerToken: readOwnerCredential(socket) };
+  const { sessionId } = await call(socket, "session.create", handoff(21, "Blocked"), undefined, a.identity) as { sessionId: string };
+  const appId = held.get(21)!;
+  const click = (x: number) => ({ type: "click", appId, windowId: "f".repeat(32), x, y: 2 });
+  const act = (requestId: string, input: object) => code(call(socket, "session.act", { sessionId, requestId, ...input }, undefined, a.identity));
+  expect(await act("completed", { action: click(0) })).toBe("ok");
+  const first = act("running", { actions: [click(1), click(2)], capture: { format: "image" } });
+  try {
+    await entered.promise;
+    const pending = act("queued", { action: click(4) });
+    await queued.promise;
+    // Conflict proves admission completed before issuing stop, not just socket arrival.
+    expect(await act("queued", { action: click(3) })).toStartWith("REQUEST_CONFLICT:");
+    let acknowledged = false;
+    const stop = call(socket, "session.stop", { sessionId }, undefined, owner).then(result => {
+      acknowledged = true;
+      return result;
+    });
+    await closing.promise;
+    if (forced) await stop;
+    expect(await act("new", { action: click(5) })).toStartWith("SESSION_CLOSED:");
+    expect(acknowledged).toBe(forced);
+    release.resolve();
+    expect(await pending).toStartWith("SESSION_CLOSED:");
+    expect(await first).toStartWith("SESSION_CLOSED:");
+    expect(await stop).toMatchObject({ state: "closed" });
+    expect(repaired).toEqual(forced ? [appId] : []);
+    expect(await act("completed", { action: click(0) })).toStartWith("SESSION_CLOSED:");
+    expect(sent).toEqual([0, 1]);
+  } finally { release.resolve(); }
 });
 
 test("a session stuck in closing is forced closed and its plugin lease released without the repair path seeing it as live", async () => {
