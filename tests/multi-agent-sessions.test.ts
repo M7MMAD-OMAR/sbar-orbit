@@ -121,8 +121,10 @@ test("guide sends one passive frame to loopback and never shares a capture inter
   const { sessionId } = await call(socket, "session.create", handoff(21, "Guide"), undefined, identity) as { sessionId: string };
   const owner = { claim: identity.claim, ownerToken: readOwnerCredential(socket) };
   const requests: string[] = [];
+  let inference: { entered: ReturnType<typeof Promise.withResolvers<void>>; release: ReturnType<typeof Promise.withResolvers<void>> } | undefined;
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     requests.push(await req.text());
+    if (inference) { inference.entered.resolve(); await inference.release.promise; }
     return Response.json({ object: "chat.completion", id: "guide", choices: [{ index: 0, finish_reason: "stop",
       message: { role: "assistant", content: JSON.stringify({ x: 0, y: 0 }) } }] });
   } });
@@ -152,6 +154,25 @@ test("guide sends one passive frame to loopback and never shares a capture inter
   expect(JSON.parse(blocked.err).error.code).toBe("PAUSED");
   expect(captures).toEqual([true, true]);
   expect(requests).toHaveLength(1);
+  for (const stop of [false, true]) {
+    const gate = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+    inference = gate;
+    const delayed = guide();
+    try {
+      await Promise.race([gate.entered.promise, delayed.then(() => { throw new Error("model not reached"); })]);
+      if (stop) await call(socket, "session.stop", { sessionId }, undefined, owner);
+      else {
+        await call(socket, "session.pause", { sessionId }, undefined, owner);
+        await call(socket, "session.resume", { sessionId }, undefined, owner);
+      }
+    } finally { gate.release.resolve(); }
+    const stale = await delayed;
+    expect(stale.out).toBe("");
+    expect(stale.code).not.toBe(0);
+    if (!stop) expect(JSON.parse(stale.err).error.code).toBe("PAUSED");
+  }
+  expect(captures).toEqual([true, true, true, true]);
+  expect(requests).toHaveLength(3);
 }, 15000);
 
 

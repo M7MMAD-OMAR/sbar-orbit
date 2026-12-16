@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { ConversationUsage } from "../src/conversation-usage";
 const target = { appId: "a".repeat(32), windowId: "b".repeat(32) };
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-const frame = () => ({ ...target, mimeType: "image/png", image: png, width: 1, height: 1, surfaceWidth: 1, surfaceHeight: 1, capturedAt: Date.now() });
+const guidanceGeneration = crypto.randomUUID();
+const frame = () => ({ ...target, guidanceGeneration, mimeType: "image/png", image: png, width: 1, height: 1, surfaceWidth: 1, surfaceHeight: 1, capturedAt: Date.now() });
 
 test("guide launcher binds one read, requires consent and honors off before and after sharing", async () => {
   const dir = await mkdtemp(join(tmpdir(), "orbit-guide-"));
@@ -17,7 +18,10 @@ test("guide launcher binds one read, requires consent and honors off before and 
   let override: Record<string, unknown> = {};
   let denial: string | undefined;
   const broker = Bun.serve({ unix: socket, async fetch(req) {
-    calls.push(await req.json());
+    const call = await req.json();
+    calls.push(call);
+    if (call.params.guidance === guidanceGeneration)
+      return Response.json({ ok: true, result: { activeGeneration: guidanceGeneration, ...override } });
     if (denial) return Response.json({ ok: false, error: { code: denial, message: "private detail" } });
     if (disable === "read") await usage.set("off");
     return Response.json({ ok: true, result: { ...frame(), observation: { mode: "passive-v1", cursorRefresh: "omitted" }, ...override } });
@@ -46,7 +50,9 @@ test("guide launcher binds one read, requires consent and honors off before and 
     expect(good.code).toBe(0);
     expect(JSON.parse(good.out)).toEqual({ ok: true, result: { ...target, width: 1, height: 1,
       capturedAt: expect.any(Number), point: { x: 0, y: 0 } } });
-    expect(calls).toMatchObject([{ method: "session.observe", params: { ...target, sessionId, watch: true } }]);
+    expect(calls).toMatchObject([true, guidanceGeneration].map(guidance =>
+      ({ method: "session.observe", params: { ...target, sessionId, watch: true, guidance } })));
+    expect(requests[0]).not.toContain(guidanceGeneration);
     expect(requests[0]).toContain(png);
     expect(requests[0]).not.toContain(sessionId);
     for (disable of ["read", "share"] as const) {
@@ -57,15 +63,22 @@ test("guide launcher binds one read, requires consent and honors off before and 
       expect(requests).toHaveLength(disable === "read" ? 1 : 2);
     }
     expect((await run()).code).not.toBe(0);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     await usage.set("on");
     disable = undefined;
-    for (override of [{ observation: undefined }, { observation: { mode: "passive-v1", cursorRefresh: "performed" } },
+    for (override of [{ guidanceGeneration: undefined }, { guidanceGeneration: "bad" },
+      { observation: undefined }, { observation: { mode: "passive-v1", cursorRefresh: "performed" } },
       { expired: true }, { windowId: "c".repeat(32) }, { capturedAt: 1 }, { image: "not PNG" }]) {
       const failed = await run();
       expect(failed.code).not.toBe(0);
       expect(failed.out).toBe("");
       expect(requests).toHaveLength(2);
+    }
+    for (override of [{ activeGeneration: undefined }, { activeGeneration: crypto.randomUUID() }]) {
+      const stale = await run();
+      expect(stale.code).not.toBe(0);
+      expect(stale.out).toBe("");
+      expect(stale.err).not.toContain(guidanceGeneration);
     }
     for (denial of ["SESSION_NOT_OWNED", "POLICY_DENIED", "PAUSED"]) {
       const denied = await run();
@@ -73,7 +86,7 @@ test("guide launcher binds one read, requires consent and honors off before and 
       expect(denied.err).not.toContain("private detail");
       expect(JSON.parse(denied.err).error.code).toBe(denial);
     }
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(4);
   } finally { broker.stop(true); model.stop(true); await rm(dir, { recursive: true, force: true }); }
 }, 20000);
 
@@ -83,7 +96,9 @@ test("guide stream answers before EOF, binds destination and checks consent for 
   const tasks: string[] = [];
   let captures = 0;
   const broker = Bun.serve({ unix: socket, async fetch(req) {
-    if (!(await req.json()).params.watch) return new Response(null, { status: 400 });
+    const { watch, guidance } = (await req.json()).params;
+    if (!watch) return new Response(null, { status: 400 });
+    if (guidance === guidanceGeneration) return Response.json({ ok: true, result: { activeGeneration: guidance } });
     captures++;
     return Response.json({ ok: true, result: { ...frame(), observation: { mode: "passive-v1", cursorRefresh: "omitted" } } });
   } });

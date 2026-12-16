@@ -22,12 +22,15 @@ export async function guideWindow(document: unknown, usage: ConversationUsage) {
   const { sessionId, appId, windowId, ...options } = parsed.data;
   const socket = process.env.ORBIT_SOCKET ?? serviceSocketPath();
   const target = { appId, windowId };
+  const watch = { sessionId, ...target, watch: true };
+  let generation: string | undefined;
   const client: Parameters<typeof localVisionTurn>[0] = { async callTool(plan) {
     if (plan.name !== "orbit_observe") throw new Error("Guidance is read only");
     await usage.assertEnabled();
     const started = Date.now();
-    const frame = await call(socket, "session.observe", { sessionId, ...target, watch: true });
+    const frame = await call(socket, "session.observe", { ...watch, guidance: true });
     await usage.assertEnabled();
+    generation = z.object({ guidanceGeneration: z.string().uuid() }).parse(frame).guidanceGeneration;
     return renderObservation(passiveFrame(frame, target, started));
   } };
   try {
@@ -35,7 +38,11 @@ export async function guideWindow(document: unknown, usage: ConversationUsage) {
       await usage.assertEnabled();
       return true;
     }, { mode: "guide" }));
-    if (hint.mode !== "guide") throw new Error("Expected a hint");
+    if (hint.mode !== "guide" || !generation) throw new Error("Expected a bound hint");
+    await usage.assertEnabled();
+    const status = await call(socket, "session.observe", { ...watch, guidance: generation });
+    z.object({ activeGeneration: z.literal(generation) }).strict().parse(status);
+    await usage.assertEnabled();
     const { width, height, capturedAt } = hint.frame;
     return { ...target, width, height, capturedAt, point: hint.point };
   } catch (error) {
