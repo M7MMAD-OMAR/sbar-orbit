@@ -15,6 +15,16 @@ printf '%s\n' '{"port":8080,"model":"your-model-id"}' | bin/sbar-orbit vision ch
 
 For all local chat requests, a returned model ID must match the requested ID exactly. Use the canonical name if the server resolves aliases. Each check sample includes `reportedModel`, or `null` if the server omitted it. This is a server assertion, not proof of which weights ran.
 
+## Compare selected models without a window
+
+```sh
+printf '%s\n' '{"port":8080,"models":["model-a","model-b"]}' | bin/sbar-orbit vision compare -
+```
+
+Choose 2 to 6 distinct IDs using the same syntax as `list`. Orbit checks only these models, one at a time in input order, on the same loopback server. Each gets the same three charts (up to 18 requests, 30 seconds each). Model loading, caching and test order can affect times.
+
+`results` preserves input order. An invalid reply, mismatched model ID or server failure ends that candidate as `failed`. A valid run with any missed target is `miss`. Three hits without model ID confirmation on every response is `unconfirmed`. Only `eligible` models, with three confirmed hits, compete. `recommendedModel` is the ID with the lowest median latency among them (first in a tie), or `null` if none qualified. Check this field even on a successful exit. Observed conversation off blocks further requests and suppresses output, but does not cancel an in-flight request. It can take up to its 30 second deadline to return. No settings are changed and no guidance starts automatically.
+
 ## Repeated points without relaunching the CLI
 
 Use `guide --share-stream -` only from a trusted host that controls stdin. Each newline-terminated UTF-8 JSON request authorizes one new full window image and its task text. Do not connect a model or untrusted writer directly to this pipe. The first line is the one-shot document plus `count` (1 to 64, including the first task). Further lines can only specify `task`. The conversation, session, window, model, endpoint and timeout stay fixed.

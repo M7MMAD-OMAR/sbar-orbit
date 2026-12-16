@@ -2,7 +2,7 @@ import { deflateSync } from "node:zlib";
 import { z } from "zod";
 import type { ConversationUsage } from "./conversation-usage";
 import { OrbitError } from "./errors";
-import { listLocalModels, localVisionTurn } from "./local-vision";
+import { listLocalModels, localModelId, localVisionTurn } from "./local-vision";
 import { renderObservation } from "./observation-output";
 
 const endpoint = z.object({ port: z.number().int().min(1).max(65535) }).strict();
@@ -36,7 +36,59 @@ function chart(cx: number, cy: number) {
     chunk("IDAT", deflateSync(pixels)), chunk("IEND", Buffer.alloc(0))]).toString("base64");
 }
 
-export async function inspectVision(verb: "list" | "check", document: unknown, usage: ConversationUsage) {
+async function score(port: number, model: string, usage: ConversationUsage) {
+  const samples = [];
+  for (const [x, y] of [[80, 80], [400, 160], [240, 256]] as const) {
+    await usage.assertEnabled();
+    const image = chart(x, y);
+    const start = performance.now();
+    const hint = await localVisionTurn({ async callTool(plan) {
+      if (plan.name !== "orbit_observe") throw new Error("Only synthetic observations are supported");
+      return renderObservation({ ...target, image, mimeType: "image/png", width, height,
+        surfaceWidth: width, surfaceHeight: height, capturedAt: Date.now() });
+    } }, target, new AbortController().signal, { port, model, task: "Point to the center of the red square." },
+    async () => { await usage.assertEnabled(); return true; }, { mode: "guide" });
+    const ms = Math.round((performance.now() - start) * 100) / 100;
+    if (hint.mode !== "guide") throw new Error("No point");
+    const dx = hint.point.x - x, dy = hint.point.y - y;
+    samples.push({ ms, reportedModel: hint.reportedModel,
+      hit: dx >= -radius && dx < radius && dy >= -radius && dy < radius,
+      errorPx: Math.round(Math.hypot(dx, dy) * 10) / 10 });
+  }
+  return { hits: samples.filter(sample => sample.hit).length, samples,
+    medianMs: samples.map(sample => sample.ms).sort((a, b) => a - b)[1]! };
+}
+
+const comparison = endpoint.extend({ models: z.array(localModelId).min(2).max(6)
+  .refine(ids => new Set(ids).size === ids.length) });
+
+async function compare(document: unknown, usage: ConversationUsage) {
+  const config = comparison.safeParse(document);
+  if (!config.success) throw new OrbitError("INVALID_REQUEST", "Supply {port, models} with 2 to 6 distinct local model IDs");
+  const results = [];
+  let recommendedModel: string | null = null, fastest = Infinity;
+  for (const model of config.data.models) {
+    await usage.assertEnabled();
+    try {
+      const report = await score(config.data.port, model, usage);
+      const status = report.hits !== report.samples.length ? "miss"
+        : report.samples.every(s => s.reportedModel === model) ? "eligible" : "unconfirmed";
+      if (status === "eligible" && report.medianMs < fastest) {
+        fastest = report.medianMs;
+        recommendedModel = model;
+      }
+      results.push({ model, status, ...report });
+    } catch (error) {
+      if (error instanceof OrbitError) throw error;
+      results.push({ model, status: "failed" });
+    }
+    await usage.assertEnabled();
+  }
+  return { recommendedModel, results };
+}
+
+export async function inspectVision(verb: "list" | "check" | "compare", document: unknown, usage: ConversationUsage) {
+  if (verb === "compare") return compare(document, usage);
   const config = (verb === "list" ? endpoint : check).safeParse(document);
   if (!config.success) throw new OrbitError("INVALID_REQUEST", "Supply {port} for list or {port, model} for check");
   await usage.assertEnabled();
@@ -44,26 +96,7 @@ export async function inspectVision(verb: "list" | "check", document: unknown, u
     const { port } = config.data;
     if (verb === "list") return { models: await listLocalModels(port) };
     const { model } = check.parse(config.data);
-    const samples = [];
-    for (const [x, y] of [[80, 80], [400, 160], [240, 256]] as const) {
-      await usage.assertEnabled();
-      const image = chart(x, y);
-      const start = performance.now();
-      const hint = await localVisionTurn({ async callTool(plan) {
-        if (plan.name !== "orbit_observe") throw new Error("Only synthetic observations are supported");
-        return renderObservation({ ...target, image, mimeType: "image/png", width, height,
-          surfaceWidth: width, surfaceHeight: height, capturedAt: Date.now() });
-      } }, target, new AbortController().signal, { port, model, task: "Point to the center of the red square." },
-      async () => { await usage.assertEnabled(); return true; }, { mode: "guide" });
-      const ms = Math.round((performance.now() - start) * 100) / 100;
-      if (hint.mode !== "guide") throw new Error("No point");
-      const dx = hint.point.x - x, dy = hint.point.y - y;
-      samples.push({ ms, reportedModel: hint.reportedModel,
-        hit: dx >= -radius && dx < radius && dy >= -radius && dy < radius,
-        errorPx: Math.round(Math.hypot(dx, dy) * 10) / 10 });
-    }
-    return { hits: samples.filter(sample => sample.hit).length, samples,
-      medianMs: samples.map(sample => sample.ms).sort((a, b) => a - b)[1] };
+    return await score(port, model, usage);
   } catch {
     await usage.assertEnabled();
     throw new OrbitError("INVALID_REQUEST", verb === "list" ? "Cannot read local model list"

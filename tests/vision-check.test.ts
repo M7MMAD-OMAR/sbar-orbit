@@ -22,6 +22,7 @@ test("launcher lists only the requested endpoint and scores actual PNG pixels wi
   const dir = await mkdtemp(join(tmpdir(), "orbit-vision-"));
   const usage = new ConversationUsage("probe", dir);
   const calls: string[] = [], points = new Set<string>();
+  const history: string[] = [];
   let mode = "normal";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     calls.push(`${req.method} ${new URL(req.url).pathname}`);
@@ -30,12 +31,17 @@ test("launcher lists only the requested endpoint and scores actual PNG pixels wi
       const id = mode === "invalid" ? "a\nsecret" : "demo/model:v1";
       return Response.json({ object: "list", data: [{ id }, { id, metadata: "private" }] });
     }
-    const body = await req.json() as { messages: { content: { image_url: { url: string } }[] }[] };
+    const body = await req.json() as { model: string; messages: { content: { image_url: { url: string } }[] }[] };
     const point = locate(body.messages[1]!.content[1]!.image_url.url);
     points.add(JSON.stringify(point));
     if (mode === "off") await usage.set("off");
-    if (points.size === 2) point.x = 0;
-    return Response.json({ object: "chat.completion", model: mode === "swap" ? "other" : "demo/model:v1",
+    if (mode === "normal" && points.size === 2) point.x = 0;
+    if (mode === "compare" || mode === "off") history.push(body.model);
+    if (body.model === "unavailable") return new Response("private", { status: 503 });
+    if (body.model === "slow") await new Promise(resolve => setTimeout(resolve, 15));
+    if (body.model === "miss") point.x = 0;
+    const model = mode === "swap" || body.model === "swap" ? "other" : body.model === "silent" ? undefined : body.model;
+    return Response.json({ object: "chat.completion", model,
       id: "trial", choices: [{ index: 0, finish_reason: "stop",
       message: { role: "assistant", content: JSON.stringify(point) } }] });
   } });
@@ -71,10 +77,40 @@ test("launcher lists only the requested endpoint and scores actual PNG pixels wi
     mode = "swap";
     expect((await run("check", doc)).code).not.toBe(0);
     expect(calls).toHaveLength(7);
+    mode = "compare";
+    const compare = (models: string[]) => run("compare", { port: server.port, models });
+    for (const ids of [["one"], ["a", "a"], ["x", "bad id"], ["a", "b", "c", "d", "e", "f", "g"]])
+      expect((await compare(ids)).code).not.toBe(0);
+    expect(calls).toHaveLength(7);
+    const candidates = ["miss", "swap", "silent", "slow", "fast"];
+    const ranked = await compare(candidates);
+    expect(ranked.err).toBe("");
+    expect(ranked.code).toBe(0);
+    const { results, recommendedModel } = JSON.parse(ranked.out).result;
+    expect(results.map((r: { status: string }) => r.status)).toEqual(["miss", "failed", "unconfirmed", "eligible", "eligible"]);
+    expect(results[0].hits).toBe(0);
+    expect(results[2].hits).toBe(3);
+    expect(recommendedModel).toBe(results[3].medianMs <= results[4].medianMs ? "slow" : "fast");
+    expect(history).toEqual(candidates.flatMap(id => Array(id === "swap" ? 1 : 3).fill(id)));
+    const none = await compare(["silent", "miss"]);
+    expect(JSON.parse(none.out).result.recommendedModel).toBeNull();
+    const failed = await compare(["unavailable", "swap"]);
+    expect(failed.code).toBe(0);
+    expect(failed.out).not.toContain("private");
+    expect(JSON.parse(failed.out).result).toEqual({ recommendedModel: null, results: [
+      { model: "unavailable", status: "failed" }, { model: "swap", status: "failed" },
+    ] });
+    const beforeOff = history.length;
     mode = "off";
+    const interrupted = await compare(["first", "second"]);
+    expect(interrupted.code).not.toBe(0);
+    expect(interrupted.out).toBe("");
+    expect(history.slice(beforeOff)).toEqual(["first"]);
+    await usage.set("on");
+    const beforeCheck = calls.length;
     const blocked = await run("check", doc);
     expect(blocked.out).toBe("");
     expect(blocked.code).not.toBe(0);
-    expect(calls).toHaveLength(8);
+    expect(calls).toHaveLength(beforeCheck + 1);
   } finally { server.stop(true); await rm(dir, { recursive: true, force: true }); }
 }, 20000);

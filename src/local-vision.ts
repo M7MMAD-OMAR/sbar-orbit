@@ -58,13 +58,14 @@ function localRequest(port: number, body: string | undefined, signal: AbortSigna
   });
 }
 
+export const localModelId = z.string().min(1).max(256).regex(/^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]*$/);
+
 export async function listLocalModels(port: number) {
   const deadline = AbortSignal.timeout(5000);
   const raw = await localRequest(settings.shape.port.parse(port), undefined, deadline);
   deadline.throwIfAborted();
-  const id = z.string().min(1).max(256).regex(/^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]*$/);
   const list = z.object({ object: z.literal("list"), error: z.null().optional(),
-    data: z.array(z.object({ id })).max(512) }).safeParse(raw);
+    data: z.array(z.object({ id: localModelId })).max(512) }).safeParse(raw);
   if (!list.success) throw new Error("Invalid local model list");
   return [...new Set(list.data.data.map(item => item.id))];
 }

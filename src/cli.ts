@@ -193,8 +193,8 @@ try {
   if (command !== "usage" && command !== "serve" && command !== "native-settings" && command !== "native-prepare" && command !== "native-plugin" && command !== "native-refresh" && command !== "native-check" && command !== "native-leases") await usage.assertEnabled();
   if (command === "vision") {
     if (owner || mine || !usage.conversationId || invocationArguments.length !== 3 || arg !== "-"
-        || (verb !== "list" && verb !== "check"))
-      throw new OrbitError("INVALID_REQUEST", "Set ORBIT_CONVERSATION_ID and use vision list|check - with JSON on stdin");
+        || (verb !== "list" && verb !== "check" && verb !== "compare"))
+      throw new OrbitError("INVALID_REQUEST", "Set ORBIT_CONVERSATION_ID and use vision list|check|compare - with JSON on stdin");
     const { inspectVision } = await import("./vision-check");
     const result = await inspectVision(verb, await actionDocument(arg), usage);
     await usage.assertEnabled();
