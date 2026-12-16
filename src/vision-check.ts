@@ -2,10 +2,10 @@ import { deflateSync } from "node:zlib";
 import { z } from "zod";
 import type { ConversationUsage } from "./conversation-usage";
 import { OrbitError } from "./errors";
-import { listLocalModels, localModelId, localVisionTurn } from "./local-vision";
+import { listLocalModels, localModelId, localProtocol, localVisionTurn } from "./local-vision";
 import { renderObservation } from "./observation-output";
 
-const endpoint = z.object({ port: z.number().int().min(1).max(65535) }).strict();
+const endpoint = z.object({ protocol: localProtocol, port: z.number().int().min(1).max(65535) }).strict();
 const check = endpoint.extend({ model: z.string().trim().min(1).max(256) });
 const width = 480, height = 320, radius = 32;
 const target = { appId: "0".repeat(32), windowId: "1".repeat(32) };
@@ -36,7 +36,7 @@ function chart(cx: number, cy: number) {
     chunk("IDAT", deflateSync(pixels)), chunk("IEND", Buffer.alloc(0))]).toString("base64");
 }
 
-async function score(port: number, model: string, usage: ConversationUsage) {
+async function score({ port, protocol }: z.output<typeof endpoint>, model: string, usage: ConversationUsage) {
   const samples = [];
   for (const [x, y] of [[80, 80], [400, 160], [240, 256]] as const) {
     await usage.assertEnabled();
@@ -46,7 +46,7 @@ async function score(port: number, model: string, usage: ConversationUsage) {
       if (plan.name !== "orbit_observe") throw new Error("Only synthetic observations are supported");
       return renderObservation({ ...target, image, mimeType: "image/png", width, height,
         surfaceWidth: width, surfaceHeight: height, capturedAt: Date.now() });
-    } }, target, signal, { port, model, task: "Point to the center of the red square." },
+    } }, target, signal, { port, protocol, model, task: "Point to the center of the red square." },
     async () => { await usage.assertEnabled(); return true; }, { mode: "guide" }));
     const ms = Math.round((performance.now() - start) * 100) / 100;
     if (hint.mode !== "guide") throw new Error("No point");
@@ -70,7 +70,7 @@ async function compare(document: unknown, usage: ConversationUsage) {
   for (const model of config.data.models) {
     await usage.assertEnabled();
     try {
-      const report = await score(config.data.port, model, usage);
+      const report = await score(config.data, model, usage);
       const status = report.hits !== report.samples.length ? "miss"
         : report.samples.every(s => s.reportedModel === model) ? "eligible" : "unconfirmed";
       if (status === "eligible" && report.medianMs < fastest) {
@@ -94,9 +94,9 @@ export async function inspectVision(verb: "list" | "check" | "compare", document
   await usage.assertEnabled();
   try {
     const { port } = config.data;
-    if (verb === "list") return { models: await usage.whileEnabled(signal => listLocalModels(port, signal)) };
+    if (verb === "list") return { models: await usage.whileEnabled(signal => listLocalModels(port, signal, config.data.protocol)) };
     const { model } = check.parse(config.data);
-    return await score(port, model, usage);
+    return await score(config.data, model, usage);
   } catch {
     await usage.assertEnabled();
     throw new OrbitError("INVALID_REQUEST", verb === "list" ? "Cannot read local model list"

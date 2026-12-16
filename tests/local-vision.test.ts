@@ -32,6 +32,15 @@ function fixture(reply: (req: Request) => Response | Promise<Response>) {
     localVisionTurn(client, target, controller.signal, config, share, operation) };
 }
 
+test("Ollama has no durable response ID and cannot request input or share in act mode", async () => {
+  let reads = 0;
+  const op = { mode: "act", store: "unused", approve: allow } as const;
+  await expect(localVisionTurn({ async callTool() { reads++; throw new Error("unexpected capture"); } },
+    target, new AbortController().signal, { protocol: "ollama", port: 11434, model: "vision", task: "Move" },
+    allow, op)).rejects.toThrow("guidance only");
+  expect(reads).toBe(0);
+});
+
 test("point on authorized frame without input or host identifiers", async () => {
   const requests: string[] = [];
   const f = fixture(async req => {

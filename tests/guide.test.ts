@@ -28,6 +28,8 @@ test("guide launcher binds one read, requires consent and honors off before and 
   } });
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     requests.push(await req.text());
+    if (new URL(req.url).pathname === "/api/chat") return Response.json({ model: "local", done: true, done_reason: "stop",
+      message: { role: "assistant", content: JSON.stringify({ x: 0, y: 0 }) } });
     if (disable === "share") await usage.set("off");
     return Response.json({ object: "chat.completion", id: "demo", choices: [{ index: 0, finish_reason: "stop",
       message: { role: "assistant", content: JSON.stringify({ x: 0, y: 0 }) } }] });
@@ -87,6 +89,14 @@ test("guide launcher binds one read, requires consent and honors off before and 
       expect(JSON.parse(denied.err).error.code).toBe(denial);
     }
     expect(requests).toHaveLength(4);
+    denial = undefined; override = {};
+    const native = await run(args, { ...doc, protocol: "ollama" });
+    expect(native.err).toBe("");
+    expect(JSON.parse(native.out).result.point).toEqual({ x: 0, y: 0 });
+    expect(requests).toHaveLength(5);
+    expect(JSON.parse(requests[4]!).messages[1]).toEqual({ role: "user", content: doc.task, images: [png] });
+    expect(requests[4]).not.toContain(sessionId);
+    expect(requests[4]).not.toContain(guidanceGeneration);
   } finally { broker.stop(true); model.stop(true); await rm(dir, { recursive: true, force: true }); }
 }, 20000);
 
@@ -104,6 +114,8 @@ test("guide stream answers before EOF, binds destination and checks consent for 
   } });
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     tasks.push(await req.text());
+    if (new URL(req.url).pathname === "/api/chat") return Response.json({ model: "local", done: true, done_reason: "stop",
+      message: { role: "assistant", content: JSON.stringify({ x: 0, y: 0 }) } });
     return Response.json({ object: "chat.completion", id: "demo", choices: [{ index: 0, finish_reason: "stop",
       message: { role: "assistant", content: JSON.stringify({ x: 0, y: 0 }) } }] });
   } });
@@ -146,6 +158,15 @@ test("guide stream answers before EOF, binds destination and checks consent for 
     expect((await new Response(good.stdout).text()).trim().split("\n")).toHaveLength(2);
     expect(tasks).toHaveLength(5);
     expect(captures).toBe(5);
+    const native = start();
+    native.stdin.write(line({ ...doc, protocol: "ollama" }) + line({ task: "native" })
+      + line({ task: "switch", protocol: "openai" }));
+    await native.stdin.end();
+    expect(await native.exited).not.toBe(0);
+    expect((await new Response(native.stdout).text()).trim().split("\n")).toHaveLength(2);
+    expect(JSON.parse(tasks[6]!).messages[1].images).toEqual([png]);
+    expect(tasks).toHaveLength(7);
+    expect(captures).toBe(7);
   } finally { proc.kill(); broker.stop(true); model.stop(true); await rm(dir, { recursive: true, force: true }); }
 }, 15000);
 

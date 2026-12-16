@@ -26,6 +26,16 @@ test("launcher lists only the requested endpoint and scores actual PNG pixels wi
   let mode = "normal";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     calls.push(`${req.method} ${new URL(req.url).pathname}`);
+    if (mode === "ollama") {
+      if (req.method === "GET") return Response.json({ models: [{ name: "vision:2b" }, { name: "vision:2b" }] });
+      const { model, messages, stream, options } = await req.json();
+      if (stream !== false || options.temperature !== 0 || typeof messages[1].content !== "string"
+          || messages[1].images.length !== 1 || req.headers.has("authorization")) return new Response(null, { status: 400 });
+      const point = locate("data:image/png;base64," + messages[1].images[0]);
+      const message = { role: "assistant", content: JSON.stringify(point), tool_calls: model === "tool" ? [{}] : undefined };
+      return Response.json({ done: model !== "partial", done_reason: model === "short" ? "length" : "stop",
+        model: model === "swap" ? "other" : model, message });
+    }
     if (mode === "redirect") return Response.redirect(new URL("/other", req.url), 307);
     if (req.method === "GET") {
       const id = mode === "invalid" ? "a\nsecret" : "demo/model:v1";
@@ -54,7 +64,18 @@ test("launcher lists only the requested endpoint and scores actual PNG pixels wi
   }
   try {
     expect((await run("list", { port: server.port, host: "localhost" })).code).not.toBe(0);
+    expect((await run("list", { port: server.port, protocol: "auto" })).code).not.toBe(0);
     expect(calls).toHaveLength(0);
+    mode = "ollama";
+    const native = { port: server.port, protocol: "ollama" };
+    expect(JSON.parse((await run("list", native)).out).result.models).toEqual(["vision:2b"]);
+    expect(JSON.parse((await run("check", { ...native, model: "vision:2b" })).out).result.hits).toBe(3);
+    const ranking = await run("compare", { ...native, models: ["partial", "tool", "short", "swap", "vision:2b"] });
+    expect(JSON.parse(ranking.out).result.recommendedModel).toBe("vision:2b");
+    expect(JSON.parse(ranking.out).result.results.map((item: { status: string }) => item.status))
+      .toEqual(["failed", "failed", "failed", "failed", "eligible"]);
+    expect(calls.splice(0)).toEqual(["GET /api/tags", ...Array(10).fill("POST /api/chat")]);
+    mode = "normal";
     const list = await run("list");
     expect(list.err).toBe("");
     expect(JSON.parse(list.out).result).toEqual({ models: ["demo/model:v1"] });

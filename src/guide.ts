@@ -3,14 +3,14 @@ import { writeCliOutput } from "./cli-output";
 import type { ConversationUsage } from "./conversation-usage";
 import { OrbitError } from "./errors";
 import { call } from "./ipc";
-import { localVisionTurn } from "./local-vision";
+import { localProtocol, localVisionTurn } from "./local-vision";
 import { nativeId } from "./mcp-contract";
 import { renderObservation } from "./observation-output";
 import { passiveFrame } from "./passive-frame";
 import { serviceSocketPath } from "./service";
 
 const input = z.object({ sessionId: z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i),
-  appId: nativeId, windowId: nativeId, port: z.number().int().min(1).max(65535),
+  protocol: localProtocol, appId: nativeId, windowId: nativeId, port: z.number().int().min(1).max(65535),
   model: z.string().trim().min(1).max(256), task: z.string().trim().min(1).max(8192),
   timeoutMs: z.number().int().min(1).max(120000).optional() }).strict();
 

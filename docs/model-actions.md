@@ -27,6 +27,17 @@ Choose 2 to 6 distinct IDs using the same syntax as `list`. Orbit checks only th
 
 For `vision list|check|compare` and both `guide` modes, Orbit rechecks conversation usage roughly every 50 ms during active requests. Observed off or unreadable state aborts the pending local HTTP request, suppresses its result and prevents subsequent requests. This does not retract sent data, guarantee the server stops computing, or interrupt an idle stdin read. A brief off/on between checks can go unnoticed. Session pause and stop are separate from conversation usage.
 
+## Native Ollama (guidance only)
+
+Set `protocol` to `ollama` in `vision list`, `vision check`, `vision compare`, `guide --share-window` or the first `guide --share-stream` document. Omitting it or choosing `openai` keeps the OpenAI-compatible paths above. The protocol stays fixed throughout a stream. Orbit never probes a second route on failure.
+
+```sh
+printf '%s\n' '{"protocol":"ollama","port":11434}' | bin/sbar-orbit vision list -
+printf '%s\n' '{"protocol":"ollama","port":11434,"model":"your-model:tag"}' | bin/sbar-orbit vision check -
+```
+
+Use the exact name from `GET /api/tags`. Native `POST /api/chat` sends raw base64 PNG in `images`, with `stream:false`, JSON format and temperature 0. It requires the matching model, `done:true`, `done_reason:"stop"` and one valid assistant point. No action mode: native responses lack the completion ID used for durable replay checks. A local Ollama server can forward data to cloud models. Verify the server and use local weights before sharing private images.
+
 ## Repeated points without relaunching the CLI
 
 Use `guide --share-stream -` only from a trusted host that controls stdin. Each newline-terminated UTF-8 JSON request authorizes one new full window image and its task text. Do not connect a model or untrusted writer directly to this pipe. The first line is the one-shot document plus `count` (1 to 64, including the first task). Further lines can only specify `task`. The conversation, session, window, model, endpoint and timeout stay fixed.
