@@ -47,6 +47,7 @@ interface Session {
   forcedClosed?: boolean;
   tail: Promise<unknown>; paused?: Promise<unknown>; closing?: Promise<unknown>; releasing?: Promise<void>;
   personHold?: boolean; resuming?: symbol;
+  watchGeneration?: symbol;
   requests: Map<string, { fingerprint: string; result: Promise<unknown> }>;
   policy: SessionPolicy; journal: JournalEntry[]; journalPath: string; tainted: boolean;
 }
@@ -338,6 +339,7 @@ export class Sessions {
     this.readRegistry!.revokeConversation(this.readAuthority, conversation);
   }
   private revokeSessionReadViews(session: Session) {
+    session.watchGeneration = Symbol();
     if (!this.readRegistry) return;
     const conversations = new Set<object>();
     for (const entry of this.readChannels.values()) if (entry.callerId === session.ownerId) conversations.add(entry.recipient.conversation);
@@ -1463,6 +1465,26 @@ export class Sessions {
         actor: "agent", actionType: "observe", decision, after: session.policy,
       }));
       throw new OrbitError("POLICY_DENIED", decision.reason);
+    }
+    if (Object.hasOwn(params, "watch")) {
+      if (params.watch !== true || typeof params.appId !== "string" || typeof params.windowId !== "string"
+          || Object.keys(params).some(key => !["sessionId", "appId", "windowId", "watch"].includes(key)))
+        throw new OrbitError("INVALID_REQUEST", "Watch requires one explicit window and no selectors");
+      const target = { appId: params.appId, windowId: params.windowId };
+      // A pause followed by a resume may finish before the worker replies.
+      const generation = session.watchGeneration;
+      const check = () => {
+        this.ensureOpen(session);
+        if (session.watchGeneration !== generation || session.state !== "running" || session.personHold || session.orphan)
+          throw new OrbitError("PAUSED", "Watch requires an active session");
+        if (decide(session.policy, "observe").outcome !== "allow")
+          throw new OrbitError("POLICY_DENIED", "Watch is no longer permitted");
+      };
+      check();
+      const frame = await session.backend.observePassive(target);
+      this.taintedBy(session, "observe");
+      check();
+      return frame;
     }
     if (Object.keys(params).some(key => !["sessionId", "appId", "windowId", "format", "refs", "skeleton", "root"].includes(key)))
       throw new OrbitError("INVALID_REQUEST", "Unknown native observation fields");

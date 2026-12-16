@@ -24,9 +24,11 @@ export function watchBinding(value: string | undefined) {
   if (parsed.success) return { appId: parsed.data[0], windowId: parsed.data[1] };
 }
 
-const size = z.number().int().positive().max(32768);
+const surfaceSize = z.number().positive().max(32768);
+const size = surfaceSize.int();
 const watchFrame = z.object({ appId: nativeId, windowId: nativeId, image: z.string().min(1),
-  mimeType: z.literal("image/png"), width: size, height: size, surfaceWidth: size, surfaceHeight: size,
+  mimeType: z.literal("image/png"), width: size, height: size, surfaceWidth: surfaceSize, surfaceHeight: surfaceSize,
+  observation: z.object({ mode: z.literal("passive-v1"), cursorRefresh: z.literal("omitted") }),
   expired: z.literal(false).optional(), capturedAt: z.number().int().positive() }).strip();
 
 /** A tool surface fixed to one already created Orbit session. */
@@ -76,7 +78,7 @@ export function createSessionMcpServer(socket: string, sessionId: string, identi
     server.registerTool("orbit_observe", {
       description: "Request a PNG of the host-selected window. No arguments required.",
       inputSchema: { ...orbitConversationShape },
-    }, ({ conversationId }) => invoke("session.observe", { conversationId, ...fixed }));
+    }, ({ conversationId }) => invoke("session.observe", { conversationId, ...fixed, watch: true }));
     return server;
   }
   server.registerTool("orbit_observe", {

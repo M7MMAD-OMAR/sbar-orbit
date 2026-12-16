@@ -11,6 +11,8 @@ ORBIT_WATCH_WINDOW="$app_id:$window_id" sbar-orbit mcp --watch
 
 Verify the inventory is exactly `orbit_observe` before connecting a model. Call with `{}` for one fresh PNG. The host fixes the target at launch. The model cannot select another window, request accessibility text, read journals, change policy, pause, resume or stop. The host retains those controls separately. Missing or mismatched watch settings fail startup rather than switching to control mode. Do not combine with `--bound` or supply another channel to control Orbit.
 
+Watch requires an explicit policy `allow` for observation both before and after capture. This mode requires a broker and native worker supporting passive image observation (`passive-v1`, cursor refresh omitted). There is no fallback to ordinary observation. The passive path does not update the controller’s selected target, pointer or scale. Pausing or stopping invalidates watch captures still pending in the broker, even across a quick pause and resume. A paused session rejects new watch reads. This does not withdraw frames already handed to the transport, change ordinary control-mode reads or provide isolation against another client with control access.
+
 This authorizes **repeated** screenshots while the session, conversation and broker policy allow it. Capture can have native side effects. The adapter checks broker-reported IDs and timestamps and strips extra metadata, not the image pixels. Anything visible in the window can be shared, including sensitive data or malicious instructions. Only use a trusted broker and model destination. Conversation off blocks subsequent reads and suppresses pending results when observed before delivery; it cannot retract earlier data.
 
 ## Control mode

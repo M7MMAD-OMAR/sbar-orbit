@@ -27,7 +27,8 @@ function agent(conversationId: string, host: string) {
 }
 
 /** The plugin's lease table in miniature: one holder per workspace, refused with the plugin's own wording. */
-function fakeNative(hang = false, hooks?: { parsed(x: unknown): void; send(x: number): Promise<void>; closing(): void }) {
+function fakeNative(hang = false, hooks?: { parsed(x: unknown): void; send(x: number): Promise<void>; closing(): void },
+  capture?: (target: unknown, passive: boolean) => Promise<unknown>) {
   const held = new Map<number, string>();
   const closed: string[] = [];
   let counter = 0;
@@ -46,6 +47,8 @@ function fakeNative(hang = false, hooks?: { parsed(x: unknown): void; send(x: nu
         await hooks?.send(action.x);
         return { response: "ok", type: action.type };
       },
+      observe: (target: unknown) => capture?.(target, false),
+      observePassive: (target: unknown) => capture?.(target, true),
       presence: async () => ({ title: "fake" }),
       onClose() {},
       close: async () => { hooks?.closing(); if (hang) await new Promise(() => {}); held.delete(handoff.workspace); closed.push(appId); },
@@ -102,6 +105,61 @@ test("bound MCP reconnects to its conversation, refuses foreign control and stop
   expect((await mine("orbit_stop")).isError).not.toBe(true);
   expect(held.has(21)).toBe(false);
 }, 15000);
+
+test("watch uses passive capture, keeps sessions separate and drops frames across pause and stop", async () => {
+  const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let block = false;
+  const calls: unknown[] = [];
+  const { held } = fakeNative(false, undefined, async (target, passive) => {
+    calls.push({ target, passive });
+    if (block) { entered.resolve(); await release.promise; }
+    return { ...target as object, width: 1, height: 1, surfaceWidth: 0.8, surfaceHeight: 0.8, capturedAt: Date.now(),
+      image, mimeType: "image/png", observation: { mode: "passive-v1", cursorRefresh: "omitted" } };
+  });
+  const { socket } = await broker();
+  const create = async (workspace: number) => {
+    const thread = crypto.randomUUID(), { identity } = agent(thread, "Agent");
+    const { sessionId } = await call(socket, "session.create", handoff(workspace, "Monitor"), undefined, identity) as { sessionId: string };
+    const owner = { claim: identity.claim, ownerToken: readOwnerCredential(socket) };
+    return { thread, sessionId, target: { appId: held.get(workspace)!, windowId: "f".repeat(32) },
+      control: (method: string) => call(socket, method, { sessionId }, undefined, owner) };
+  };
+  const a = await create(21), b = await create(22);
+  const watch = async ({ thread, sessionId, target }: typeof a) => {
+    const client = new Client({ name: "watch", version: "1" });
+    cleanups.push(() => client.close());
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [resolve("src/mcp.ts"), "--watch"],
+      stderr: "pipe", env: { ORBIT_SOCKET: socket, ORBIT_SESSION_ID: sessionId, ORBIT_CONVERSATION_ID: thread,
+        ORBIT_USAGE_DIR: join(socket, "..", "usage"), ORBIT_WATCH_WINDOW: `${target.appId}:${target.windowId}` } }));
+    return () => client.callTool({ name: "orbit_observe", arguments: {} });
+  };
+  const readA = await watch(a), readB = await watch(b);
+  expect((await (await watch({ ...a, thread: b.thread }))()).isError).toBe(true);
+  expect(calls).toHaveLength(0);
+  expect(JSON.stringify(await readA())).toContain(image);
+  expect(calls).toEqual([{ target: a.target, passive: true }]);
+  for (const method of ["session.pause", "session.stop"]) {
+    entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
+    block = true;
+    const pending = readA();
+    try {
+      await Promise.race([entered.promise, pending.then(() => { throw new Error("capture did not start"); })]);
+      block = false;
+      await a.control(method);
+      const before = calls.length;
+      expect((await readA()).isError).toBe(true);
+      expect(calls).toHaveLength(before);
+      expect((await readB()).structuredContent).toMatchObject(b.target);
+      if (method === "session.pause") await a.control("session.resume");
+    } finally { release.resolve(); }
+    expect((await pending).isError).toBe(true);
+    expect(JSON.stringify(await pending)).not.toContain(image);
+  }
+  expect(held.has(21)).toBe(false);
+  expect(held.has(22)).toBe(true);
+}, 15000);
+
 
 test("each agent sees its own sessions in full and the other as a summary with nothing to act with", async () => {
   fakeNative();

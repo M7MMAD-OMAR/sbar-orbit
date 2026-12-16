@@ -82,6 +82,7 @@ test("watch exposes only one pinned image and filters foreign frames, errors and
     if (mode === "off") await usage.set("off");
     if (mode === "error") return Response.json({ ok: false, error: { code: "POLICY_DENIED", message: "secret" } });
     return Response.json({ ok: true, result: { appId, windowId: mode === "foreign" ? appId : windowId,
+      observation: mode === "legacy" ? undefined : { mode: "passive-v1", cursorRefresh: "omitted" },
       capturedAt: mode === "stale" ? 1 : Date.now(), width: 1, height: 1, surfaceWidth: 1, surfaceHeight: 1,
       mimeType: "image/png", image: mode === "malformed" ? "YWJj" : png, title: "secret", tree: "secret" } });
   } });
@@ -100,13 +101,13 @@ test("watch exposes only one pinned image and filters foreign frames, errors and
     expect(fresh.isError).not.toBe(true);
     expect(JSON.stringify(fresh)).toContain(png);
     expect(JSON.stringify(fresh)).not.toContain("secret");
-    expect(calls).toEqual([{ method: "session.observe", params: { appId, windowId, sessionId } }]);
-    for (mode of ["foreign", "stale", "malformed", "error", "off", "disabled"]) {
+    expect(calls).toEqual([{ method: "session.observe", params: { appId, windowId, sessionId, watch: true } }]);
+    for (mode of ["foreign", "stale", "legacy", "malformed", "error", "off", "disabled"]) {
       const denied = await ask();
       expect(denied.isError).toBe(true);
       expect(JSON.stringify(denied)).not.toMatch(/secret|iVBOR|YWJj/);
     }
-    expect(calls).toHaveLength(6);
+    expect(calls).toHaveLength(7);
   } finally { await client.close(); broker.stop(true); await rm(root, { recursive: true, force: true }); }
 });
 
