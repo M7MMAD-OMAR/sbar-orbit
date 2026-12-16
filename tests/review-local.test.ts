@@ -1,0 +1,88 @@
+import { test, expect } from "bun:test";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ConversationUsage } from "../src/conversation-usage";
+import { initializeProviderClaims } from "../src/provider-claims";
+
+test("private pipe host binds disclosure, input and outcome to separate decisions", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "orbit-review-"));
+  const store = join(root, "ledger"), socket = join(root, "broker.sock"), sessionId = crypto.randomUUID();
+  const target = { appId: "a".repeat(32), windowId: "b".repeat(32) };
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const events: string[] = [];
+  const usage = new ConversationUsage("review", root);
+  const broker = Bun.serve({ unix: socket, async fetch(req) {
+    const { method, params } = await req.json();
+    if (method === "caller.detach") return Response.json({ ok: true, result: {} });
+    if (params.sessionId !== sessionId) throw new Error();
+    events.push(method);
+    const capture = { ...target, mimeType: "image/png", image: png, width: 1, height: 1,
+      surfaceWidth: 1, surfaceHeight: 1, capturedAt: Date.now() };
+    return Response.json({ ok: true, result: method === "session.act" ? { capture, ok: true, completed: 1,
+      receipts: [{ index: 0, type: "move", status: "ok" }] } : capture });
+  } });
+  let id = "first";
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const text = await req.text();
+    events.push(text.includes(png) && !text.includes(sessionId) ? "model" : "invalid");
+    return Response.json({ object: "chat.completion", model: "test", id, choices: [{ index: 0, finish_reason: "stop",
+      message: { role: "assistant", content: JSON.stringify({ actions: [{ type: "move", x: 0, y: 0 }] }) } }] });
+  } });
+  async function run(mode: string) {
+    events.length = 0;
+    const proc = Bun.spawn([process.execPath, "scripts/review-local.ts"], { stdin: "pipe", stdout: "pipe", stderr: "pipe",
+      env: { HOME: root, PATH: process.env.PATH, ORBIT_USAGE_DIR: root, ORBIT_CONVERSATION_ID: "review",
+        ORBIT_SESSION_ID: sessionId, ORBIT_SOCKET: socket, ORBIT_CLAIMS_DIR: store } });
+    const send = async (value: unknown) => { proc.stdin.write(JSON.stringify(value) + "\n"); await proc.stdin.flush(); };
+    try {
+      await send({ ...target, port: model.port, model: "test", task: "private task" });
+      let pending = "", previous = "";
+      let approvedId: string | undefined;
+      const stages: string[] = [];
+      for await (const chunk of proc.stdout.pipeThrough(new TextDecoderStream())) {
+        pending += chunk;
+        if (!pending.endsWith("\n")) continue;
+        const { stage, evidence, nonce, requestId } = JSON.parse(pending);
+        pending = "";
+        stages.push(stage);
+        if (stage === "verified") { expect(requestId).toBe(approvedId); continue; }
+        if (stage === "share") expect(evidence.frame.data).toBe(png);
+        if (stage === "approve") {
+          approvedId = evidence.arguments.requestId;
+          expect(approvedId).toBeString();
+          expect(evidence.arguments.actions).toEqual([{ ...target, type: "move", x: 0, y: 0 }]);
+          if (mode === "eof") { proc.stdin.end(); continue; }
+          if (mode === "off") { await usage.set("off"); continue; }
+        }
+        if (stage === "verify") {
+          expect(evidence.after.data).toBe(png);
+          expect(evidence.plan.arguments.requestId).toBe(approvedId);
+        }
+        await send({ stage, nonce: mode === "stale" && stage === "approve" ? previous : nonce, accept: mode !== stage });
+        previous = nonce;
+      }
+      expect(await proc.exited).toBe(mode === "ok" ? 0 : 1);
+      const error = await new Response(proc.stderr).text();
+      expect(error).not.toContain("private task");
+      expect(error).not.toContain(png);
+      return stages;
+    } finally { proc.kill(); }
+  }
+  try {
+    initializeProviderClaims(store);
+    expect(await run("share")).toEqual(["share"]);
+    expect(events).toEqual(["session.observe"]);
+    expect(await run("ok")).toEqual(["share", "approve", "verify", "verified"]);
+    expect(events).toEqual(["session.observe", "model", "session.observe", "session.act"]);
+    expect(await run("replay")).toEqual(["share"]);
+    expect(events).toEqual(["session.observe", "model"]);
+    id = "second";
+    expect(await run("verify")).toEqual(["share", "approve", "verify"]);
+    expect(events.filter(e => e === "session.act")).toHaveLength(1);
+    for (id of ["stale", "approve", "eof", "off"]) {
+      expect(await run(id)).toEqual(["share", "approve"]);
+      expect(events).toEqual(["session.observe", "model"]);
+    }
+  } finally { broker.stop(true); model.stop(true); await rm(root, { recursive: true, force: true }); }
+}, 15000);

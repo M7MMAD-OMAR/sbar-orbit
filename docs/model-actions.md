@@ -93,6 +93,24 @@ const result = await localVisionTurn(client, target, signal, { ...config, task: 
 
 The server must return one non-streaming `chat.completion` choice with `finish_reason: "stop"` and plain JSON assistant content. Guidance accepts only integer `{x,y}` within the image. Action mode accepts `{"actions":[...]}` with 1 to 16 moves, left clicks or typing actions in the OpenAI format below. The response body limit is 64 KiB and the HTTP deadline defaults to 30 seconds (`timeoutMs`, maximum 120000). Repeated IDs block execution even across local models sharing the ledger.
 
+## Run the one-shot local review bridge
+
+From a trusted checkout, spawn `bun scripts/review-local.ts` with private stdin, stdout and stderr pipes. Both stdin and stdout must be noninteractive. This is a trusted host protocol, not a tool to hand to a model. Use an existing isolated session with no other writer. Set `ORBIT_CONVERSATION_ID`, `ORBIT_SESSION_ID`, absolute `ORBIT_SOCKET` and absolute `ORBIT_CLAIMS_DIR` (provision once with `initializeProviderClaims` as below). Use the same absolute `ORBIT_USAGE_DIR` as the host if overriding the default. No owner credentials.
+
+Write one UTF-8 JSON line (LF, at most 65536 bytes per input document):
+
+```json
+{"appId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","windowId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","port":8080,"model":"your-local-vision-model","task":"Select the Layers tab"}
+```
+
+Read complete JSON lines from stdout. Each challenge contains `stage`, `sessionId`, `nonce` and `evidence`. Handle them in order:
+
+1. `share`: show the local endpoint, task and original window frame. Confirm the listener is trusted before sending that PNG and task to loopback Chat Completions. A local listener can forward data elsewhere.
+2. `approve`: show the exact plan on the original frame, including coordinates or all proposed text. Treat every model string as untrusted data. Approval permits one action after a matching recheck.
+3. `verify`: compare `before`, `after` and `plan` against the intended outcome. Return true only if independently confirmed. Input may already have happened.
+
+For each stage reply with `{"stage":"share","nonce":"<received nonce>","accept":true}` using the actual stage and fresh nonce. Decline with `false` or close stdin. Never auto-accept, log frames or route these pipes to an agent. Only `verified` with the matching plan request ID and exit 0 confirms completion. A refusal, stale nonce, usage off, missing reply or timeout (120 seconds overall) cannot undo input. Inspect before retrying. Use owner pause/stop for in-flight work. The bridge does not open apps, manage workspace isolation or expose a listener. See `tests/review-local.test.ts` for a synthetic pipe client.
+
 ## Require a verified result after one action
 
 For input that needs a checked outcome, use `beginVerifiedTurn` instead of `beginComputerTurn`. The trusted host defines the expected result before asking the model. For example, after clicking a tab, check whether its panel is visible in the new image. A receipt, any pixel change, or a model claiming success is not proof.
