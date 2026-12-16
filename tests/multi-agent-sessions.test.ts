@@ -28,7 +28,7 @@ function agent(conversationId: string, host: string) {
 }
 
 /** The plugin's lease table in miniature: one holder per workspace, refused with the plugin's own wording. */
-function fakeNative(hang = false, hooks?: { parsed(x: unknown): void; send(x: number): Promise<void>; closing(): void },
+function fakeNative(hang = false, hooks?: { parsed(x: unknown): void; send(x: number): Promise<void>; baseline?(): Promise<void>; closing(): void },
   capture?: (target: unknown, passive: boolean) => Promise<unknown>) {
   const held = new Map<number, string>();
   const closed: string[] = [];
@@ -48,6 +48,7 @@ function fakeNative(hang = false, hooks?: { parsed(x: unknown): void; send(x: nu
         await hooks?.send(action.x);
         return { response: "ok", type: action.type };
       },
+      baseline: () => hooks?.baseline?.(),
       observe: (target: unknown) => capture?.(target, false),
       observePassive: (target: unknown) => capture?.(target, true),
       presence: async () => ({ title: "fake" }),
@@ -107,6 +108,64 @@ test("bound MCP reconnects to its conversation, refuses foreign control and stop
   expect(held.has(21)).toBe(false);
 }, 15000);
 
+test("review rejects competing input queued ahead and owner pause during baseline", async () => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const baseline = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const sends: number[] = [];
+  const queued = Promise.withResolvers<void>();
+  const sending = Promise.withResolvers<void>(), delivered = Promise.withResolvers<void>();
+  const { held } = fakeNative(false, {
+    parsed(x) { if (x === 2) queued.resolve(); }, closing() {},
+    async send(x) {
+      sends.push(x);
+      if (x === 1) { sending.resolve(); await delivered.promise; }
+    },
+    async baseline() {
+      if (!sends.length) { entered.resolve(); await release.promise; }
+      else { baseline.resolve(); await finish.promise; }
+    },
+  }, async target => ({ ...target as object }));
+  const { socket } = await broker();
+  const { identity } = agent(crypto.randomUUID(), "Concurrent review");
+  const { sessionId } = await call(socket, "session.create", handoff(21, "Concurrent"), undefined, identity) as { sessionId: string };
+  const owner = { claim: identity.claim, ownerToken: readOwnerCredential(socket) };
+  const target = { appId: held.get(21)!, windowId: "f".repeat(32) };
+  const frame = async () => await call(socket, "session.observe", { sessionId, ...target, watch: true, guidance: true },
+    undefined, identity) as { guidanceGeneration: string; inputRevision: string };
+  const click = (x: number, snapshot?: Awaited<ReturnType<typeof frame>>) => call(socket, "session.act", {
+    sessionId, requestId: crypto.randomUUID(), actions: [{ ...target, type: "click", button: "left", x, y: 0 }],
+    ...(snapshot && { capture: { format: "image", reviewGeneration: snapshot.guidanceGeneration, inputRevision: snapshot.inputRevision } }),
+  }, undefined, identity);
+  try {
+    const old = await frame();
+    // Both requests pass admission with the same revision while the first baseline is held.
+    const prior = click(1, old);
+    await entered.promise;
+    const stale = code(click(2, old));
+    await queued.promise;
+    release.resolve();
+    await sending.promise;
+    await expect(frame()).rejects.toMatchObject({ code: "PAUSED" });
+    delivered.resolve();
+    await prior;
+    expect(await stale).toStartWith("PAUSED:");
+    expect(sends).toEqual([1]);
+    expect(await code(click(4, old))).toStartWith("PAUSED:");
+    const pending = code(click(3, await frame()));
+    await baseline.promise;
+    const paused = call(socket, "session.pause", { sessionId }, undefined, owner);
+    for (let i = 0; i < 50; ++i) {
+      const [info] = await call(socket, "session.list", {}, undefined, owner) as { state: string }[];
+      if (info?.state === "pausing") break;
+      await delay(5);
+    }
+    finish.resolve();
+    await paused;
+    expect(await pending).toStartWith("PAUSED:");
+    expect(sends).toEqual([1]);
+  } finally { release.resolve(); delivered.resolve(); finish.resolve(); }
+});
+
 test("owner pause invalidates private review even after resume with identical pixels", async () => {
   const sends: number[] = [];
   const { held } = fakeNative(false, { parsed() {}, closing() {}, async send(x) { sends.push(x); } }, async target => ({
@@ -160,13 +219,13 @@ test("owner pause invalidates private review even after resume with identical pi
     } finally { proc.kill(); }
   }
   // A client can lose a race after its final recheck. The broker must reject it independently.
-  const { guidanceGeneration } = await call(socket, "session.observe", { sessionId, ...target, watch: true, guidance: true },
-    undefined, identity) as { guidanceGeneration: string };
+  const { guidanceGeneration, inputRevision } = await call(socket, "session.observe", { sessionId, ...target, watch: true, guidance: true },
+    undefined, identity) as { guidanceGeneration: string; inputRevision: string };
   expect(guidanceGeneration).toBeString();
   await interrupt();
   await expect(call(socket, "session.act", { sessionId, requestId: crypto.randomUUID(),
     actions: [{ ...target, type: "click", button: "left", x: 0, y: 0 }],
-    capture: { format: "image", reviewGeneration: guidanceGeneration } }, undefined, identity)).rejects.toMatchObject({ code: "PAUSED" });
+    capture: { format: "image", reviewGeneration: guidanceGeneration, inputRevision } }, undefined, identity)).rejects.toMatchObject({ code: "PAUSED" });
   expect(sends).toEqual([]);
 
   const stale = await run("approve");

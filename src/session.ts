@@ -35,7 +35,7 @@ async function installedUnitDrift() {
 }
 
 type State = "running" | "pausing" | "paused" | "closing" | "closed";
-type BatchCapture = { reviewGeneration?: string; format?: "text" | "both"; timeoutMs: number; quietMs?: number };
+type BatchCapture = { reviewGeneration?: string; inputRevision?: string; format?: "text" | "both"; timeoutMs: number; quietMs?: number };
 interface Session {
   agentName: string; taskName: string; conversationName?: string; projectName?: string;
   activity?: { type: string; actor: string; state: string; sequence: number };
@@ -48,6 +48,7 @@ interface Session {
   tail: Promise<unknown>; paused?: Promise<unknown>; closing?: Promise<unknown>; releasing?: Promise<void>;
   personHold?: boolean; resuming?: symbol;
   watchGeneration?: string;
+  inputRevision?: string | null; // null while input delivery is unresolved
   requests: Map<string, { fingerprint: string; result: Promise<unknown> }>;
   policy: SessionPolicy; journal: JournalEntry[]; journalPath: string; tainted: boolean;
 }
@@ -943,20 +944,20 @@ export class Sessions {
     let capture: BatchCapture | undefined;
     if (input.capture !== undefined) {
       const options = record(input.capture);
-      if (Object.keys(options).some(key => key !== "reviewGeneration" && key !== "format" && key !== "timeoutMs" && key !== "quietMs") ||
+      if (Object.keys(options).some(key => key !== "inputRevision" && key !== "reviewGeneration" && key !== "format" && key !== "timeoutMs" && key !== "quietMs") ||
           (options.format !== undefined && options.format !== "image" && options.format !== "text" && options.format !== "both") ||
           (options.timeoutMs !== undefined && (typeof options.timeoutMs !== "number" || !Number.isInteger(options.timeoutMs) || options.timeoutMs < 100 || options.timeoutMs > 3000)) ||
           (options.quietMs !== undefined && (typeof options.quietMs !== "number" || !Number.isInteger(options.quietMs) || options.quietMs < 20 || options.quietMs > 1000)))
         throw new OrbitError("INVALID_REQUEST", "capture accepts format image, text or both; timeoutMs from 100 to 3000; and quietMs from 20 to 1000");
       if (options.format === "text" && Object.hasOwn(options, "quietMs"))
         throw new OrbitError("INVALID_REQUEST", "Text capture does not accept pixel-settle options");
-      const reviewGeneration = options.reviewGeneration;
-      if (reviewGeneration !== undefined) {
-        if (typeof reviewGeneration !== "string" || actions.length !== 1 || options.format !== "image")
+      const { reviewGeneration, inputRevision } = options;
+      if (reviewGeneration !== undefined || inputRevision !== undefined) {
+        if (typeof reviewGeneration !== "string" || typeof inputRevision !== "string" || actions.length !== 1 || options.format !== "image")
           throw new OrbitError("INVALID_REQUEST", "Review requires one action with image capture");
-        this.checkReview(session, reviewGeneration);
+        this.checkReview(session, reviewGeneration, inputRevision);
       }
-      capture = { reviewGeneration, ...(options.format === "text" || options.format === "both" ? { format: options.format } : {}),
+      capture = { reviewGeneration, inputRevision, ...(options.format === "text" || options.format === "both" ? { format: options.format } : {}),
         timeoutMs: options.timeoutMs ?? 1500, ...(options.quietMs === undefined ? {} : { quietMs: options.quietMs }) };
     }
     const fingerprint = JSON.stringify({ actions, capture });
@@ -980,9 +981,10 @@ export class Sessions {
     session.requests.set(requestId, { fingerprint, result: kept });
     return full;
   }
-  private checkReview(session: Session, generation: string) {
+  private checkReview(session: Session, generation: string, inputRevision?: string) {
     this.ensureOpen(session);
-    if (generation !== session.watchGeneration || session.state !== "running" || session.personHold || session.orphan)
+    if ((inputRevision !== undefined && inputRevision !== session.inputRevision)
+        || generation !== session.watchGeneration || session.state !== "running" || session.personHold || session.orphan)
       throw new OrbitError("PAUSED", "Review interrupted");
     if (decide(session.policy, "observe").outcome !== "allow")
       throw new OrbitError("POLICY_DENIED", "Review no longer permitted");
@@ -990,7 +992,7 @@ export class Sessions {
 
   private async runBatch(session: Session, actions: { type: string; [key: string]: unknown }[], capture: BatchCapture | undefined, requestId: string) {
     const target = { appId: String(actions[0]!.appId), windowId: String(actions[0]!.windowId) };
-    if (capture?.reviewGeneration) this.checkReview(session, capture.reviewGeneration);
+    if (capture?.reviewGeneration) this.checkReview(session, capture.reviewGeneration, capture.inputRevision);
     const observing = capture === undefined ? undefined : decide(session.policy, "observe");
     let since: string | undefined;
     if (observing?.outcome === "allow" && capture?.format !== "text") {
@@ -1011,7 +1013,7 @@ export class Sessions {
           stopped = "PAUSED"; receipts.push({ ...base, status: "not-attempted", reason: stopped }); continue;
         }
         const inputLength = "text" in action ? String(action.text ?? "").length : undefined;
-        if (capture?.reviewGeneration) this.checkReview(session, capture.reviewGeneration);
+        if (capture?.reviewGeneration) this.checkReview(session, capture.reviewGeneration, capture.inputRevision);
         const result = await this.admit(session, action, undefined, undefined, false, inputLength, requestId, true)();
         receipts.push({ ...base, status: "ok", result });
       } catch (error) {
@@ -1065,9 +1067,13 @@ export class Sessions {
       if (session.policy !== policy)
         throw new OrbitError("POLICY_DENIED", "Session policy changed before semantic dispatch", undefined, refusedDisposition);
     }
-    const result = await session.backend.act(action);
-    this.taintedBy(session, action.type);
-    return result;
+    // A failed send may still have reached the app. Never restore the previous revision.
+    session.inputRevision = null;
+    try {
+      const result = await session.backend.act(action);
+      this.taintedBy(session, action.type);
+      return result;
+    } finally { session.inputRevision = crypto.randomUUID(); }
   }
   private async track(session: Session, actor: string, type: string, work: () => Promise<unknown>) {
     const activity = { actor, type, state: "working", sequence: (session.activity?.sequence ?? 0) + 1 };
@@ -1506,10 +1512,14 @@ export class Sessions {
         if (params.guidance !== generation) throw new OrbitError("PAUSED", "Guidance was interrupted");
         return { activeGeneration: generation };
       }
+      if (guidance && session.inputRevision === undefined) session.inputRevision = crypto.randomUUID();
+      const inputRevision = session.inputRevision;
       const frame = await session.backend.observePassive(target);
       this.taintedBy(session, "observe");
       check();
-      return guidance ? { ...frame, guidanceGeneration: generation } : frame;
+      if (guidance && (!inputRevision || session.inputRevision !== inputRevision))
+        throw new OrbitError("PAUSED", "Input interrupted observation");
+      return guidance ? { ...frame, guidanceGeneration: generation, inputRevision } : frame;
     }
     if (Object.keys(params).some(key => !["sessionId", "appId", "windowId", "format", "refs", "skeleton", "root"].includes(key)))
       throw new OrbitError("INVALID_REQUEST", "Unknown native observation fields");

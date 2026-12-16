@@ -12,18 +12,18 @@ test("private pipe host binds disclosure, input and outcome to separate decision
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   const events: string[] = [];
   const usage = new ConversationUsage("review", root);
-  const generation = crypto.randomUUID();
+  const generation = crypto.randomUUID(), inputRevision = crypto.randomUUID();
   const broker = Bun.serve({ unix: socket, async fetch(req) {
     const { method, params } = await req.json();
     if (method === "caller.detach") return Response.json({ ok: true, result: {} });
     if (params.sessionId !== sessionId) throw new Error();
     if (params.guidance === generation) return Response.json({ ok: true, result: { activeGeneration: generation } });
-    if (method === "session.act" && params.capture.reviewGeneration !== generation) throw new Error();
+    if (method === "session.act" && (params.capture.reviewGeneration !== generation || params.capture.inputRevision !== inputRevision)) throw new Error();
     events.push(method);
     const capture = { ...target, mimeType: "image/png", image: png, width: 1, height: 1,
       surfaceWidth: 1, surfaceHeight: 1, capturedAt: Date.now() };
     return Response.json({ ok: true, result: method === "session.act" ? { capture, ok: true, completed: 1,
-      receipts: [{ index: 0, type: "move", status: "ok" }] } : { ...capture, guidanceGeneration: generation,
+      receipts: [{ index: 0, type: "move", status: "ok" }] } : { ...capture, guidanceGeneration: generation, inputRevision,
         observation: { mode: "passive-v1", cursorRefresh: "omitted" } } });
   } });
   let id = "first";

@@ -56,6 +56,7 @@ async function run() {
       const target = { appId, windowId };
       const watch = { ...target, sessionId, watch: true };
       let epoch: string | undefined;
+      let inputRevision: string | undefined;
       const confirm = async () => {
         if (!epoch) throw new Error();
         const result = await call(socket, "session.observe", { ...watch, guidance: epoch },
@@ -73,15 +74,15 @@ async function run() {
         if (plan.name === "orbit_observe") {
           const started = Date.now();
           const frame = await call(socket, "session.observe", { ...watch, guidance: true }, signal);
-          const current = z.object({ guidanceGeneration: z.string().uuid() }).parse(frame).guidanceGeneration;
-          if (!epoch) { epoch = current; monitor(); }
-          else if (current !== epoch) throw new Error();
+          const current = z.object({ guidanceGeneration: z.string().uuid(), inputRevision: z.string().uuid() }).parse(frame);
+          if (!epoch) { epoch = current.guidanceGeneration; inputRevision = current.inputRevision; monitor(); }
+          else if (current.guidanceGeneration !== epoch || current.inputRevision !== inputRevision) throw new Error();
           return renderObservation(passiveFrame(frame, target, started));
         }
         if (!epoch) throw new Error();
         const { capture, ...batch } = plan.arguments;
         return renderAct(await call(socket, "session.act", { sessionId, ...batch,
-          capture: { ...capture, reviewGeneration: epoch } }, signal));
+          capture: { ...capture, reviewGeneration: epoch, inputRevision } }, signal));
       } };
       async function review(stage: "share" | "approve" | "verify", evidence: unknown) {
         await confirm();
