@@ -1,9 +1,10 @@
 /** Trusted host bridge. Only connect private pipes, never a model or shared console. */
 import { isAbsolute, join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { call } from "../src/ipc";
+import { renderAct, renderObservation } from "../src/observation-output";
+import { passiveFrame } from "../src/passive-frame";
 import { z } from "zod";
-import { isCanonicalConversationId } from "../src/caller";
+import { configureCaller, isCanonicalConversationId } from "../src/caller";
 import { writeCliOutput } from "../src/cli-output";
 import { ConversationUsage } from "../src/conversation-usage";
 import { localVisionTurn } from "../src/local-vision";
@@ -41,30 +42,61 @@ async function run() {
   const usageDir = root ?? join(stateDirectory(), "usage");
   if (!isAbsolute(usageDir)) throw new Error();
   const usage = new ConversationUsage(thread, usageDir);
-  const client = new Client({ name: "orbit-review", version: "1" });
+  configureCaller({ kind: "adapter" });
   const lines = documents();
-  return usage.whileEnabled(async signal => {
+  return usage.whileEnabled(async allowed => {
+    const interrupted = new AbortController();
+    const signal = AbortSignal.any([allowed, interrupted.signal]);
     const aborted = Promise.withResolvers<never>();
     const cancel = () => aborted.reject(new Error());
     signal.addEventListener("abort", cancel, { once: true });
-    async function review(stage: "share" | "approve" | "verify", evidence: unknown) {
-      await usage.assertEnabled();
-      signal.throwIfAborted();
-      const nonce = crypto.randomUUID();
-      await writeCliOutput({ stage, nonce, sessionId, evidence });
-      const reply = z.object({ stage: z.literal(stage), nonce: z.literal(nonce), accept: z.literal(true) }).strict();
-      const ok = reply.safeParse((await lines.next()).value).success;
-      await usage.assertEnabled();
-      signal.throwIfAborted();
-      return ok;
-    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const execute = async () => {
       const { appId, windowId, ...config } = input.parse((await lines.next()).value);
-      signal.throwIfAborted();
-      await client.connect(new StdioClientTransport({ command: process.execPath,
-        args: [join(import.meta.dir, "../src/session-mcp.ts")], stderr: "ignore",
-        env: { ORBIT_CONVERSATION_ID: thread, ORBIT_SESSION_ID: sessionId, ORBIT_SOCKET: socket,
-          ORBIT_USAGE_DIR: usageDir } }));
+      const target = { appId, windowId };
+      const watch = { ...target, sessionId, watch: true };
+      let epoch: string | undefined;
+      const confirm = async () => {
+        if (!epoch) throw new Error();
+        const result = await call(socket, "session.observe", { ...watch, guidance: epoch },
+          AbortSignal.any([signal, AbortSignal.timeout(1500)]));
+        z.object({ activeGeneration: z.literal(epoch) }).strict().parse(result);
+      };
+      const monitor = () => {
+        if (!signal.aborted) timer = setTimeout(() => {
+          confirm().then(monitor, error => interrupted.abort(error));
+        }, 75);
+      };
+      const client: Parameters<typeof localVisionTurn>[0] = { async callTool(plan) {
+        await usage.assertEnabled();
+        signal.throwIfAborted();
+        if (plan.name === "orbit_observe") {
+          const started = Date.now();
+          const frame = await call(socket, "session.observe", { ...watch, guidance: true }, signal);
+          const current = z.object({ guidanceGeneration: z.string().uuid() }).parse(frame).guidanceGeneration;
+          if (!epoch) { epoch = current; monitor(); }
+          else if (current !== epoch) throw new Error();
+          return renderObservation(passiveFrame(frame, target, started));
+        }
+        if (!epoch) throw new Error();
+        const { capture, ...batch } = plan.arguments;
+        return renderAct(await call(socket, "session.act", { sessionId, ...batch,
+          capture: { ...capture, reviewGeneration: epoch } }, signal));
+      } };
+      async function review(stage: "share" | "approve" | "verify", evidence: unknown) {
+        await confirm();
+        await usage.assertEnabled();
+        signal.throwIfAborted();
+        const nonce = crypto.randomUUID();
+        await writeCliOutput({ stage, nonce, sessionId, evidence });
+        const reply = z.object({ stage: z.literal(stage), nonce: z.literal(nonce), accept: z.literal(true) }).strict();
+        const ok = reply.safeParse((await lines.next()).value).success;
+        if (!ok) return false;
+        await confirm();
+        await usage.assertEnabled();
+        signal.throwIfAborted();
+        return ok;
+      }
       const result = await localVisionTurn(client, { appId, windowId }, signal, config,
         async source => review("share", source), { mode: "act", store,
           approve: async plan => review("approve", plan),
@@ -73,12 +105,12 @@ async function run() {
       if (result.mode !== "act") throw new Error();
       return { stage: "verified", requestId: result.requestId };
     };
-    const result = await Promise.race([aborted.promise, execute()]).finally(async () => {
+    try { return await Promise.race([aborted.promise, execute()]); }
+    finally {
       signal.removeEventListener("abort", cancel);
-      await client.close();
-    });
-    await usage.assertEnabled();
-    return result;
+      clearTimeout(timer);
+      interrupted.abort();
+    }
   });
 }
 

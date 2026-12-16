@@ -9,6 +9,7 @@ import { ownerCredentialPath, processStart, readOwnerCredential, resolveCaller, 
 import type { SessionOptions } from "../src/session";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { initializeProviderClaims } from "../src/provider-claims";
 import { ConversationUsage } from "../src/conversation-usage";
 
 /**
@@ -104,6 +105,80 @@ test("bound MCP reconnects to its conversation, refuses foreign control and stop
   expect((await mine("orbit_resume")).isError).not.toBe(true);
   expect((await mine("orbit_stop")).isError).not.toBe(true);
   expect(held.has(21)).toBe(false);
+}, 15000);
+
+test("owner pause invalidates private review even after resume with identical pixels", async () => {
+  const sends: number[] = [];
+  const { held } = fakeNative(false, { parsed() {}, closing() {}, async send(x) { sends.push(x); } }, async target => ({
+    ...target as object, image: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    mimeType: "image/png", width: 1, height: 1, surfaceWidth: 1, surfaceHeight: 1,
+    capturedAt: Date.now(), observation: { mode: "passive-v1", cursorRefresh: "omitted" } }));
+  const { socket } = await broker();
+  const thread = crypto.randomUUID(), { identity } = agent(thread, "Review");
+  const { sessionId } = await call(socket, "session.create", handoff(21, "Review"), undefined, identity) as { sessionId: string };
+  const owner = { claim: identity.claim, ownerToken: readOwnerCredential(socket) };
+  const target = { appId: held.get(21)!, windowId: "f".repeat(32) };
+  const dir = join(socket, ".."), store = join(dir, "ledger");
+  initializeProviderClaims(store);
+  let requests = 0;
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    await req.text(); requests++;
+    return Response.json({ object: "chat.completion", id: crypto.randomUUID(), choices: [{ index: 0, finish_reason: "stop",
+      message: { role: "assistant", content: JSON.stringify({ actions: [{ type: "click", button: "left", x: 0, y: 0 }] }) } }] });
+  } });
+  cleanups.push(() => model.stop(true));
+  const interrupt = async () => {
+    await call(socket, "session.pause", { sessionId }, undefined, owner);
+    await call(socket, "session.resume", { sessionId }, undefined, owner);
+  };
+  async function run(at: string) {
+    const proc = Bun.spawn([process.execPath, "scripts/review-local.ts"], { stdin: "pipe", stdout: "pipe", stderr: "pipe",
+      env: { PATH: process.env.PATH, HOME: dir, ORBIT_SOCKET: socket, ORBIT_USAGE_DIR: dir, ORBIT_CONVERSATION_ID: thread,
+        ORBIT_SESSION_ID: sessionId, ORBIT_CLAIMS_DIR: store } });
+    const send = async (value: unknown) => { proc.stdin.write(JSON.stringify(value) + "\n"); await proc.stdin.flush(); };
+    try {
+      await send({ ...target, model: "fixture", task: "Select", port: model.port });
+      const stages: string[] = [];
+      let pending = "";
+      for await (const chunk of proc.stdout.pipeThrough(new TextDecoderStream())) {
+        pending += chunk;
+        if (!pending.endsWith("\n")) continue;
+        const { nonce, stage } = JSON.parse(pending);
+        pending = ""; stages.push(stage);
+        if (stage === "verified") continue;
+        if (at === "hold" && stage === "approve") {
+          await interrupt();
+          const exited = await Promise.race([proc.exited, new Promise(resolve => setTimeout(() => resolve(null), 1500).unref())]);
+          expect(exited).toBe(1);
+          continue;
+        }
+
+        if (stage === at) await interrupt();
+        await send({ stage, nonce, accept: true });
+      }
+      return { stages, status: await proc.exited };
+    } finally { proc.kill(); }
+  }
+  // A client can lose a race after its final recheck. The broker must reject it independently.
+  const { guidanceGeneration } = await call(socket, "session.observe", { sessionId, ...target, watch: true, guidance: true },
+    undefined, identity) as { guidanceGeneration: string };
+  expect(guidanceGeneration).toBeString();
+  await interrupt();
+  await expect(call(socket, "session.act", { sessionId, requestId: crypto.randomUUID(),
+    actions: [{ ...target, type: "click", button: "left", x: 0, y: 0 }],
+    capture: { format: "image", reviewGeneration: guidanceGeneration } }, undefined, identity)).rejects.toMatchObject({ code: "PAUSED" });
+  expect(sends).toEqual([]);
+
+  const stale = await run("approve");
+  expect(sends).toEqual([]);
+  expect(stale).toEqual({ stages: ["share", "approve"], status: 1 });
+  expect(await run("share")).toEqual({ stages: ["share"], status: 1 });
+  expect(requests).toBe(1);
+  expect(await run("hold")).toEqual({ stages: ["share", "approve"], status: 1 });
+
+  expect(await run("verify")).toEqual({ stages: ["share", "approve", "verify"], status: 1 });
+  expect(await run("none")).toEqual({ stages: ["share", "approve", "verify", "verified"], status: 0 });
+  expect(sends).toEqual([0, 0]);
 }, 15000);
 
 test("guide sends one passive frame to loopback and never shares a capture interrupted by owner pause", async () => {

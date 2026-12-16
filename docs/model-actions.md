@@ -111,6 +111,8 @@ Read complete JSON lines from stdout. Each challenge contains `stage`, `sessionI
 
 For each stage reply with `{"stage":"share","nonce":"<received nonce>","accept":true}` using the actual stage and fresh nonce. Decline with `false` or close stdin. Never auto-accept, log frames or route these pipes to an agent. Only `verified` with the matching plan request ID and exit 0 confirms completion. A refusal, stale nonce, usage off, missing reply or timeout (120 seconds overall) cannot undo input. Inspect before retrying. Use owner pause/stop for in-flight work. The bridge does not open apps, manage workspace isolation or expose a listener. See `tests/review-local.test.ts` for a synthetic pipe client.
 
+Use a matching broker build. The private host calls the session socket directly as an adapter. It requests passive frames and checks session continuity before and after decisions and on a 75 ms timer. An owner pause invalidates the review even after resume with identical pixels. The broker also checks `capture.reviewGeneration` before dispatch. Older brokers that reject this capture option cannot run the action. Start a fresh review after interruption. This check is not a lock on pixels or a way to undo actions that already reached the application.
+
 ## Require a verified result after one action
 
 For input that needs a checked outcome, use `beginVerifiedTurn` instead of `beginComputerTurn`. The trusted host defines the expected result before asking the model. For example, after clicking a tab, check whether its panel is visible in the new image. A receipt, any pixel change, or a model claiming success is not proof.
