@@ -32,6 +32,8 @@ ORBIT_CONVERSATION_ID='your-thread' bin/sbar-orbit guide --share-window - <<'JSO
 JSON
 ```
 
+The CLI requires a running session with observation explicitly allowed and a worker that acknowledges passive capture (`passive-v1`, cursor refresh omitted). It will not fall back to a state-changing read. Guidance requires 1:1 pixels. If the owner pauses or stops while capture is pending in the broker, that capture is discarded even if the session resumes. This does not cancel inference already started or revoke a frame already returned by the broker.
+
 Read `result.point.x` and `result.point.y` as pixels from the top left of that capture. Output includes the target IDs, width, height and capture time, not the PNG. This command cannot click, launch or save the image. It rejects owner mode. Turning conversation usage off before the sharing check blocks transmission; off observed after transmission suppresses output but cannot retract the image. A point may become stale if the window changes.
 
 ## Local vision over Chat Completions

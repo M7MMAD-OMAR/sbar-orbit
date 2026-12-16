@@ -106,6 +106,55 @@ test("bound MCP reconnects to its conversation, refuses foreign control and stop
   expect(held.has(21)).toBe(false);
 }, 15000);
 
+test("guide sends one passive frame to loopback and never shares a capture interrupted by owner pause", async () => {
+  const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const captures: boolean[] = [];
+  const { held } = fakeNative(false, undefined, async (target, passive) => {
+    captures.push(passive);
+    if (captures.length === 2) { entered.resolve(); await release.promise; }
+    return { ...target as object, image, mimeType: "image/png", width: 1, height: 1, surfaceWidth: 1, surfaceHeight: 1,
+      capturedAt: Date.now(), observation: { mode: "passive-v1", cursorRefresh: "omitted" } };
+  });
+  const { socket } = await broker();
+  const thread = crypto.randomUUID(), { identity } = agent(thread, "Guide");
+  const { sessionId } = await call(socket, "session.create", handoff(21, "Guide"), undefined, identity) as { sessionId: string };
+  const owner = { claim: identity.claim, ownerToken: readOwnerCredential(socket) };
+  const requests: string[] = [];
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    requests.push(await req.text());
+    return Response.json({ object: "chat.completion", id: "guide", choices: [{ index: 0, finish_reason: "stop",
+      message: { role: "assistant", content: JSON.stringify({ x: 0, y: 0 }) } }] });
+  } });
+  cleanups.push(() => model.stop(true));
+  const guide = async () => {
+    const dir = join(socket, "..");
+    const proc = Bun.spawn(["bin/sbar-orbit", "guide", "--share-window", "-"], { stdout: "pipe", stderr: "pipe",
+      env: { PATH: process.env.PATH, HOME: dir, ORBIT_SOCKET: socket, ORBIT_USAGE_DIR: dir, ORBIT_CONVERSATION_ID: thread },
+      stdin: new Blob([JSON.stringify({ sessionId, appId: held.get(21), windowId: "f".repeat(32),
+        model: "fixture", task: "Locate save", port: model.port })]) });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    return { code, out, err };
+  };
+  const first = await guide();
+  expect(first.err).toBe("");
+  expect(JSON.parse(first.out).result.point).toEqual({ x: 0, y: 0 });
+  expect(requests[0]).toContain(image);
+  const pending = guide();
+  try {
+    await Promise.race([entered.promise, pending.then(() => { throw new Error("capture did not start"); })]);
+    await call(socket, "session.pause", { sessionId }, undefined, owner);
+    await call(socket, "session.resume", { sessionId }, undefined, owner);
+  } finally { release.resolve(); }
+  const blocked = await pending;
+  expect(blocked.code).not.toBe(0);
+  expect(blocked.out).toBe("");
+  expect(JSON.parse(blocked.err).error.code).toBe("PAUSED");
+  expect(captures).toEqual([true, true]);
+  expect(requests).toHaveLength(1);
+}, 15000);
+
+
 test("watch uses passive capture, keeps sessions separate and drops frames across pause and stop", async () => {
   const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();

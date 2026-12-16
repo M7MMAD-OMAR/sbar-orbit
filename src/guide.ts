@@ -5,6 +5,7 @@ import { call } from "./ipc";
 import { localVisionTurn } from "./local-vision";
 import { nativeId } from "./mcp-contract";
 import { renderObservation } from "./observation-output";
+import { passiveFrame } from "./passive-frame";
 import { serviceSocketPath } from "./service";
 
 const input = z.object({ sessionId: z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i),
@@ -23,9 +24,10 @@ export async function guideWindow(document: unknown, usage: ConversationUsage) {
   const client: Parameters<typeof localVisionTurn>[0] = { async callTool(plan) {
     if (plan.name !== "orbit_observe") throw new Error("Guidance is read only");
     await usage.assertEnabled();
-    const frame = await call(socket, "session.observe", { sessionId, ...target });
+    const started = Date.now();
+    const frame = await call(socket, "session.observe", { sessionId, ...target, watch: true });
     await usage.assertEnabled();
-    return renderObservation(frame);
+    return renderObservation(passiveFrame(frame, target, started));
   } };
   try {
     const hint = await localVisionTurn(client, target, new AbortController().signal, options, async () => {
@@ -37,6 +39,8 @@ export async function guideWindow(document: unknown, usage: ConversationUsage) {
     return { ...target, width, height, capturedAt, point: hint.point };
   } catch (error) {
     await usage.assertEnabled();
+    if (error instanceof OrbitError && error.code === "PAUSED")
+      throw new OrbitError("PAUSED", "Guidance requires an active session and a fresh capture");
     if (error instanceof OrbitError && (error.code === "SESSION_NOT_OWNED" || error.code === "POLICY_DENIED"))
       throw new OrbitError(error.code, "Orbit did not authorize observation of this window");
     throw new OrbitError("INVALID_REQUEST", "Guidance failed. Check the bound window, local vision server and point response.");

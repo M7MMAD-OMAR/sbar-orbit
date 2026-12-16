@@ -14,12 +14,13 @@ test("guide launcher binds one read, requires consent and honors off before and 
   const calls: unknown[] = [];
   const requests: string[] = [];
   let disable: "read" | "share" | undefined;
+  let override: Record<string, unknown> = {};
   let denial: string | undefined;
   const broker = Bun.serve({ unix: socket, async fetch(req) {
     calls.push(await req.json());
     if (denial) return Response.json({ ok: false, error: { code: denial, message: "private detail" } });
     if (disable === "read") await usage.set("off");
-    return Response.json({ ok: true, result: frame() });
+    return Response.json({ ok: true, result: { ...frame(), observation: { mode: "passive-v1", cursorRefresh: "omitted" }, ...override } });
   } });
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     requests.push(await req.text());
@@ -45,7 +46,7 @@ test("guide launcher binds one read, requires consent and honors off before and 
     expect(good.code).toBe(0);
     expect(JSON.parse(good.out)).toEqual({ ok: true, result: { ...target, width: 1, height: 1,
       capturedAt: expect.any(Number), point: { x: 0, y: 0 } } });
-    expect(calls).toMatchObject([{ method: "session.observe", params: { ...target, sessionId } }]);
+    expect(calls).toMatchObject([{ method: "session.observe", params: { ...target, sessionId, watch: true } }]);
     expect(requests[0]).toContain(png);
     expect(requests[0]).not.toContain(sessionId);
     for (disable of ["read", "share"] as const) {
@@ -58,7 +59,15 @@ test("guide launcher binds one read, requires consent and honors off before and 
     expect((await run()).code).not.toBe(0);
     expect(calls).toHaveLength(3);
     await usage.set("on");
-    for (denial of ["SESSION_NOT_OWNED", "POLICY_DENIED"]) {
+    disable = undefined;
+    for (override of [{ observation: undefined }, { observation: { mode: "passive-v1", cursorRefresh: "performed" } },
+      { expired: true }, { windowId: "c".repeat(32) }, { capturedAt: 1 }, { image: "not PNG" }]) {
+      const failed = await run();
+      expect(failed.code).not.toBe(0);
+      expect(failed.out).toBe("");
+      expect(requests).toHaveLength(2);
+    }
+    for (denial of ["SESSION_NOT_OWNED", "POLICY_DENIED", "PAUSED"]) {
       const denied = await run();
       expect(denied.out).toBe("");
       expect(denied.err).not.toContain("private detail");

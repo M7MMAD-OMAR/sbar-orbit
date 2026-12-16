@@ -1,3 +1,4 @@
+import { passiveFrame } from "./passive-frame";
 import { checkPngFrame } from "./png-frame";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -24,13 +25,6 @@ export function watchBinding(value: string | undefined) {
   if (parsed.success) return { appId: parsed.data[0], windowId: parsed.data[1] };
 }
 
-const surfaceSize = z.number().positive().max(32768);
-const size = surfaceSize.int();
-const watchFrame = z.object({ appId: nativeId, windowId: nativeId, image: z.string().min(1),
-  mimeType: z.literal("image/png"), width: size, height: size, surfaceWidth: surfaceSize, surfaceHeight: surfaceSize,
-  observation: z.object({ mode: z.literal("passive-v1"), cursorRefresh: z.literal("omitted") }),
-  expired: z.literal(false).optional(), capturedAt: z.number().int().positive() }).strip();
-
 /** A tool surface fixed to one already created Orbit session. */
 export function createSessionMcpServer(socket: string, sessionId: string, identity?: ClientIdentity,
   watch?: { appId: string; windowId: string }) {
@@ -51,9 +45,7 @@ export function createSessionMcpServer(socket: string, sessionId: string, identi
       const result = await callPatient(socket, method, { ...scope.request, sessionId }, scope.identity, undefined, undefined, scope.assertEnabled);
       if (isReadDeliveryMethod(method)) await scope.assertEnabled();
       if (fixed) {
-        const frame = watchFrame.parse(result);
-        if (frame.appId !== fixed.appId || frame.windowId !== fixed.windowId
-            || frame.capturedAt < started || frame.capturedAt > Date.now()) throw new Error("Wrong capture");
+        const frame = passiveFrame(result, fixed, started);
         checkPngFrame(frame.image, frame.width, frame.height);
         return renderObservation(frame);
       }
