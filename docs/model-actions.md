@@ -25,10 +25,10 @@ A turn is single-use even on refusal or failure. Do not resend. A successful wri
 For an authenticated, non-streaming response to the exact image in this turn, use this instead of calling `turn.execute` directly:
 
 ```ts
-import { executeProviderResponse } from "./src/provider-turn";
+import { executeStoredResponse } from "./src/provider-claims";
 
-const { binding, frame, block } = await executeProviderResponse(
-  turn, provider, response, claimOnce, reviewExactPlan,
+const { binding, frame, block } = await executeStoredResponse(
+  storePath, turn, provider, response, reviewExactPlan,
 );
 ```
 
@@ -37,6 +37,14 @@ The host chooses `provider` (`openai` or `anthropic`), verifies the endpoint, mo
 The [Responses](https://raw.githubusercontent.com/openai/openai-node/master/src/resources/responses/responses.ts) subset requires one completed `computer_call`, an empty `pending_safety_checks` list and either `action` or `actions`. Only reasoning items may accompany it. The [Messages](https://raw.githubusercontent.com/anthropics/anthropic-sdk-python/main/src/anthropic/types/beta/beta_message.py) subset requires `tool_use` as stop reason and one direct [computer tool block](https://raw.githubusercontent.com/anthropics/anthropic-sdk-python/main/src/anthropic/types/beta/beta_tool_use_block.py), optionally alongside text or thinking. Other tool calls and pending checks are refused, not acknowledged.
 
 `block` is one OpenAI input item or one Anthropic [tool result](https://raw.githubusercontent.com/anthropics/anthropic-sdk-python/main/src/anthropic/types/beta/beta_tool_result_block_param.py) for the next user message. Preserve provider history as required. This API does not open network connections to providers, transmit results, or audit the semantic safety of an action.
+
+## Durable replay protection
+
+The local entry point supplies `claimOnce` to the lower-level `executeProviderResponse` API. A duplicate rejects with `Unclaimed provider call`; lock contention throws `SQLITE_BUSY` instead of queuing behind another writer. Interrupted first-time setup requires manual inspection, never automatic reinitialization.
+
+During trusted setup only, call `initializeProviderClaims(storePath)` from `src/provider-claims.ts` once. Use an absolute canonical **new directory** under an existing private owner directory on a local filesystem, not a temporary folder. Keep the path stable across host processes, sessions and restarts. On Windows enforce private access through the parent ACL. Never accept paths from the model.
+
+The SQLite ledger stores only SHA-256 digests. A transaction rejects a repeated host request or a repeated provider-scoped response or call. Busy, missing, unsafe or broken storage must stop the turn. Do not retry writes, initialize a replacement, prune the database or roll it back to an earlier backup: lost history removes replay protection. This assumes trusted host code and storage, not protection from the local account modifying its own files. Different IDs for the same proposed action are not duplicates.
 
 ## Compile only
 

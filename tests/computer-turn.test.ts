@@ -1,11 +1,12 @@
 import { test, expect } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { beginComputerTurn } from "../src/computer-turn";
 import { executeProviderResponse } from "../src/provider-turn";
+import { executeStoredResponse, initializeProviderClaims } from "../src/provider-claims";
 import { renderAct, renderObservation } from "../src/observation-output";
 
 const target = { appId: "a".repeat(32), windowId: "b".repeat(32) };
@@ -63,6 +64,26 @@ test("both formats execute via a bound stdio client and read back one image", as
     await client.close(); broker.stop(true); await rm(root, { recursive: true, force: true });
   }
 }, 15000);
+
+test("refused provider call stays spent on a later host turn", async () => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), "orbit-replay-"));
+  const root = join(dir, "ledger");
+  const requests: string[] = [];
+  try {
+    initializeProviderClaims(root);
+    async function decide() {
+      const turn = await beginComputerTurn({ async callTool(plan) {
+        requests.push(plan.name); return renderObservation(frame());
+      } }, target, new AbortController().signal);
+      return executeStoredResponse(root, turn, "openai", response, async () => {
+        requests.push("review"); return false;
+      });
+    }
+    await expect(decide()).rejects.toThrow("not approved");
+    await expect(decide()).rejects.toThrow("Unclaimed");
+    expect(requests).toEqual(["orbit_observe", "review", "orbit_observe"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 
 test("reject incomplete, ambiguous and unsafe envelopes before approval", async () => {
   const calls: string[] = [];
