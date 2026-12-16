@@ -1,5 +1,24 @@
 # Computer turns in a Bun host
 
+## Ask for one point from the CLI
+
+From a checkout, use the same conversation that owns the acknowledged session. Replace all placeholders with your own identifiers and trusted local server settings. `--share-window` authorizes sending **one full window image and the task text** to that listener. Do not pass untrusted model output as this document.
+
+```sh
+ORBIT_CONVERSATION_ID='your-thread' bin/sbar-orbit guide --share-window - <<'JSON'
+{
+  "sessionId": "your-session-uuid",
+  "appId": "your-32-hex-app-id",
+  "windowId": "your-32-hex-window-id",
+  "port": 8080,
+  "model": "your-local-vision-model",
+  "task": "Locate the Save icon"
+}
+JSON
+```
+
+Read `result.point.x` and `result.point.y` as pixels from the top left of that capture. Output includes the target IDs, width, height and capture time, not the PNG. This command cannot click, launch or save the image. It rejects owner mode. Turning conversation usage off before the sharing check blocks transmission; off observed after transmission suppresses output but cannot retract the image. A point may become stale if the window changes.
+
 ## Local vision over Chat Completions
 
 Use a trusted local multimodal server accepting an image data URL at `POST http://127.0.0.1:<port>/v1/chat/completions`. Choose the port and model in trusted host code. Verify who owns the listener and whether it logs or forwards requests before sharing. Loopback alone does not authenticate a server or prevent it using the cloud. No API key, redirect or automatic retry is used.

@@ -191,7 +191,15 @@ const [command, verb, arg, fourth] = process.argv.slice(2);
 try {
   const usage = new ConversationUsage(command === "usage" ? arg : undefined);
   if (command !== "usage" && command !== "serve" && command !== "native-settings" && command !== "native-prepare" && command !== "native-plugin" && command !== "native-refresh" && command !== "native-check" && command !== "native-leases") await usage.assertEnabled();
-  if (command === "usage") {
+  if (command === "guide") {
+    if (owner || invocationArguments.length !== 3 || verb !== "--share-window" || arg !== "-" || mine)
+      throw new OrbitError("INVALID_REQUEST", "Use guide --share-window - with JSON on stdin, without owner privileges");
+    if (!usage.conversationId) throw new OrbitError("CONVERSATION_REQUIRED", "Set ORBIT_CONVERSATION_ID for guidance");
+    const { guideWindow } = await import("./guide");
+    const result = await guideWindow(await actionDocument(arg), usage);
+    await usage.assertEnabled();
+    await writeCliOutput({ ok: true, result });
+  } else if (command === "usage") {
     if (!usage.conversationId) throw new OrbitError("CONVERSATION_REQUIRED", "Set ORBIT_CONVERSATION_ID for this conversation, or use usage on|off|status ID");
     if (!["on", "off", "status"].includes(verb ?? "") || fourth !== undefined) throw new OrbitError("INVALID_REQUEST", "Use usage on|off|status [ID]");
     console.log(JSON.stringify({ ok: true, result: verb === "status" ? await usage.status() : await usage.set(verb as "on" | "off") }));
