@@ -1,5 +1,25 @@
 # Computer turns in a Bun host
 
+## Local vision over Chat Completions
+
+Use a trusted local multimodal server accepting an image data URL at `POST http://127.0.0.1:<port>/v1/chat/completions`. Choose the port and model in trusted host code. Verify who owns the listener and whether it logs or forwards requests before sharing. Loopback alone does not authenticate a server or prevent it using the cloud. No API key, redirect or automatic retry is used.
+
+```ts
+import { localVisionTurn } from "./src/local-vision";
+
+const config = { port, model, task: "Locate the Save icon" };
+const hint = await localVisionTurn(client, target, signal, config, askToShare, { mode: "guide" });
+if (hint.mode === "guide") drawHintOnCopy(hint.frame, hint.point);
+
+// Only on a separate explicit request. See durable replay protection below.
+const result = await localVisionTurn(client, target, signal, { ...config, task: "Click Save" },
+  askToShare, { mode: "act", store: storePath, approve: reviewExactPlan });
+```
+
+`askToShare(source, signal)` gets the target frame, mode, port, task, timeout and model. Show the user what will be sent. Both callbacks must return promises resolving to true for approval and should dismiss their UI on abort. A hint is relative to the captured frame only, not a live overlay. Action mode asks for fresh consent, records a unique completion ID before approval, checks the frame again and returns local readback without sending it to the model.
+
+The server must return one non-streaming `chat.completion` choice with `finish_reason: "stop"` and plain JSON assistant content. Guidance accepts only integer `{x,y}` within the image. Action mode accepts `{"actions":[...]}` with 1 to 16 moves, left clicks or typing actions in the OpenAI format below. The response body limit is 64 KiB and the HTTP deadline defaults to 30 seconds (`timeoutMs`, maximum 120000). Repeated IDs block execution even across local models sharing the ledger.
+
 ## Execute one approved decision
 
 Use one exclusive [bound client](bound-mcp.md) on the same machine as the trusted native worker. The host supplies the target and a cancellation signal. No provider SDK or key is required by Orbit.

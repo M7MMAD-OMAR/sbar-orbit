@@ -5,11 +5,12 @@ import { dirname, join } from "node:path";
 import { executeProviderResponse } from "./provider-turn";
 
 type Claim = Parameters<typeof executeProviderResponse>[3];
-type Binding = Parameters<Claim>[0];
+type RemoteBinding = Parameters<Claim>[0];
+type Binding = Readonly<Omit<RemoteBinding, "provider"> & { provider: RemoteBinding["provider"] | "local" }>;
 
 /** Standard local host entry point. No fallback to an in-memory claim. */
 export function executeStoredResponse(root: string, turn: Parameters<typeof executeProviderResponse>[0],
-  provider: Binding["provider"], response: unknown, approve: Parameters<typeof executeProviderResponse>[4]) {
+  provider: RemoteBinding["provider"], response: unknown, approve: Parameters<typeof executeProviderResponse>[4]) {
   const claim = claimForTurn(root, { provider, requestId: turn.requestId });
   return executeProviderResponse(turn, provider, response, claim, approve);
 }
@@ -50,7 +51,7 @@ export function initializeProviderClaims(root: string) {
 const hash = (...parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
 /** Pin the host request, not just the IDs supplied by a model endpoint. */
-export function claimForTurn(root: string, expected: Pick<Binding, "provider" | "requestId">): Claim {
+export function claimForTurn(root: string, expected: Pick<Binding, "provider" | "requestId">): (binding: Binding) => Promise<boolean> {
   const { provider, requestId } = expected;
   return async binding => {
     if (binding.provider !== provider || binding.requestId !== requestId) return false;
