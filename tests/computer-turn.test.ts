@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { beginComputerTurn } from "../src/computer-turn";
+import { executeProviderResponse } from "../src/provider-turn";
 import { renderAct, renderObservation } from "../src/observation-output";
 
 const target = { appId: "a".repeat(32), windowId: "b".repeat(32) };
@@ -15,6 +16,10 @@ const result = () => ({ ok: true, completed: 1, receipts: [receipt], capture: fr
 const move = { type: "move", x: 0, y: 0 };
 const input = { provider: "openai", actions: [move] };
 const allow = async () => true;
+const call = { type: "computer_call", id: "item", call_id: "open", status: "completed", pending_safety_checks: [], actions: [move] };
+const response = { object: "response", id: "resp", status: "completed", output: [{ type: "reasoning" }, call] };
+const tool = { type: "tool_use", name: "computer", id: "anth", input: { action: "mouse_move", coordinate: [0, 0] } };
+const message = { type: "message", role: "assistant", stop_reason: "tool_use", id: "msg", content: [{ type: "text" }, tool] };
 
 test("both formats execute via a bound stdio client and read back one image", async () => {
   const root = await mkdtemp(join(tmpdir(), "orbit-turn-")), socket = join(root, "broker.sock");
@@ -33,15 +38,22 @@ test("both formats execute via a bound stdio client and read back one image", as
     await client.connect(new StdioClientTransport({ ...launcher,
       env: { ORBIT_SOCKET: socket, ORBIT_SESSION_ID: sessionId, ORBIT_CONVERSATION_ID: "turn-test",
         ORBIT_USAGE_DIR: join(root, "usage") }, stderr: "pipe" }));
-    for (const data of [input, { provider: "anthropic", input: { action: "mouse_move", coordinate: [0, 0] } }]) {
+    for (const [provider, data] of [["openai", response], ["anthropic", message]] as const) {
       const turn = await beginComputerTurn(client, target, new AbortController().signal);
       expect(turn.frame.data).toBe(png);
-      const after = await turn.execute(data, async plan => {
+      const { frame: after, block } = await executeProviderResponse(turn, provider, data, async binding => {
+        expect(binding).toEqual({ provider, requestId: turn.requestId, responseId: data.id,
+          callId: provider === "openai" ? "open" : "anth" });
+        return true;
+      }, async plan => {
         if (plan.name !== "orbit_act") return false;
         plan.arguments.actions.length = 0; // The reviewer receives a copy.
         return true;
       });
       expect(after.data).toBe(png);
+      expect(block).toEqual(provider === "openai"
+        ? { type: "computer_call_output", call_id: "open", output: { type: "computer_screenshot", image_url: `data:image/png;base64,${png}` } }
+        : { type: "tool_result", tool_use_id: "anth", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: png } }] });
       await expect(turn.execute(data, allow)).rejects.toThrow("consumed");
       const read = { method: "session.observe", params: { sessionId, ...target } };
       expect(calls.splice(0)).toEqual([read, read, { method: "session.act", params: { sessionId, requestId: turn.requestId,
@@ -51,6 +63,31 @@ test("both formats execute via a bound stdio client and read back one image", as
     await client.close(); broker.stop(true); await rm(root, { recursive: true, force: true });
   }
 }, 15000);
+
+test("reject incomplete, ambiguous and unsafe envelopes before approval", async () => {
+  const calls: string[] = [];
+  const turn = await beginComputerTurn({ async callTool(plan) {
+    calls.push(plan.name); return renderObservation(frame());
+  } }, target, new AbortController().signal);
+  const claim = async () => { calls.push("claim"); return true; };
+  for (const update of [{ status: "incomplete" }, { output: [call, call] }, { output: [call, { type: "function_call" }] },
+    ...[{ status: "in_progress" }, { pending_safety_checks: [{}] }, { pending_safety_checks: undefined },
+      { action: move }, { call_id: "" }].map(fields => ({ output: [{ ...call, ...fields }] }))])
+    await expect(executeProviderResponse(turn, "openai", { ...response, ...update }, claim, allow)).rejects.toThrow("direct");
+  for (const update of [{ stop_reason: "max_tokens" }, { content: [tool, tool] }, { content: [{ ...tool, name: "other" }] },
+    { content: [{ ...tool, caller: { type: "code_execution" } }] }, { content: [] }])
+    await expect(executeProviderResponse(turn, "anthropic", { ...message, ...update }, claim, allow)).rejects.toThrow("direct");
+  expect(calls).toEqual(["orbit_observe"]);
+  await expect(turn.execute(input, async () => false)).rejects.toThrow("consumed");
+  const controller = new AbortController();
+  const fresh = () => beginComputerTurn({ async callTool() { return renderObservation(frame()); } }, target, controller.signal);
+  const single = { ...response, output: [{ ...call, actions: undefined, action: move }] };
+  await expect(executeProviderResponse(await fresh(), "openai", single, async () => false, claim)).rejects.toThrow("Unclaimed");
+  await expect(executeProviderResponse(await fresh(), "openai", single, async () => {
+    controller.abort(); return true;
+  }, claim)).rejects.toThrow();
+  expect(calls).toEqual(["orbit_observe"]);
+});
 
 for (const failure of ["denied", "abort", "changed", "scaled", "stale", "dimensions", "wrong target"])
   test(`no write after ${failure}`, async () => {

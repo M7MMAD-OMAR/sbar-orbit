@@ -67,5 +67,5 @@ export async function beginComputerTurn(client: Client, target: z.input<typeof t
     if (current.data !== frame.data) throw new Error("Frame changed before dispatch");
     return send(plan);
   }
-  return { requestId, frame, execute };
+  return Object.freeze({ requestId, frame, execute, signal, discard() { used = true; } });
 }
