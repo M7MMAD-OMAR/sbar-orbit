@@ -8,7 +8,7 @@ import { OrbitError } from "./errors";
 import { McpConversations, orbitConversationShape } from "./mcp-conversation";
 import { renderAct, renderObservation } from "./observation-output";
 import { serviceSocketPath } from "./service";
-import { createSessionMcpServer, validSessionBinding } from "./session-mcp";
+import { createSessionMcpServer, validSessionBinding, watchBinding } from "./session-mcp";
 import { nativeId, orbitActionSchema, orbitBatchShape, orbitSnapshotShape, isReadDeliveryMethod } from "./mcp-contract";
 export { orbitActionSchema, orbitBatchShape, orbitSnapshotShape, isReadDeliveryMethod } from "./mcp-contract";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -134,14 +134,16 @@ export function createMcpServer(socket: string, identity?: ClientIdentity) {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  const bound = args.length === 1 && args[0] === "--bound";
+  const watch = watchBinding(process.env.ORBIT_WATCH_WINDOW);
+  const bound = args.length === 1 && (process.env.ORBIT_WATCH_WINDOW === undefined
+    ? args[0] === "--bound" : args[0] === "--watch" && !!watch);
   const sessionId = process.env.ORBIT_SESSION_ID ?? "";
   // A host that dropped the flag must not silently gain global tools.
   const valid = bound
     ? validSessionBinding(sessionId) && isCanonicalConversationId(hostConversationId())
-    : args.length === 0 && process.env.ORBIT_SESSION_ID === undefined;
+    : args.length === 0 && process.env.ORBIT_SESSION_ID === undefined && process.env.ORBIT_WATCH_WINDOW === undefined;
   if (!valid) {
-    console.error("Usage: sbar-orbit mcp [--bound] (bound mode requires ORBIT_SESSION_ID as a UUID and ORBIT_CONVERSATION_ID or a host thread ID)");
+    console.error("Usage: sbar-orbit mcp [--bound] or mcp --watch with ORBIT_WATCH_WINDOW=APP_ID:WINDOW_ID. Both flags require ORBIT_SESSION_ID (UUID) and a fixed conversation ID");
     process.exit(2);
   }
   // The managed broker's socket when nothing names another, which is what `cli.ts` and `status.ts`
@@ -155,7 +157,7 @@ if (import.meta.main) {
   // never restarts a stdio server that exited, so the agent would lose every tool for the session.
   process.on("uncaughtException", error => console.error("sbar-orbit adapter: uncaught", error));
   process.on("unhandledRejection", error => console.error("sbar-orbit adapter: unhandled rejection", error));
-  const server = bound ? createSessionMcpServer(socket, sessionId) : createMcpServer(socket);
+  const server = bound ? createSessionMcpServer(socket, sessionId, undefined, watch) : createMcpServer(socket);
   await server.connect(new StdioServerTransport());
   // Saying goodbye lets the broker pause this adapter's sessions now instead of at its next poll.
   const stop = async () => { try { await call(socket, "caller.detach"); } catch { /* the broker's poll covers a missed goodbye */ } await server.close(); process.exit(0); };

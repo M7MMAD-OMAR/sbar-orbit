@@ -1,3 +1,4 @@
+import { checkPngFrame } from "./png-frame";
 import { z } from "zod";
 import { nativeId } from "./mcp-contract";
 import { planComputerCall } from "./model-actions";
@@ -42,14 +43,7 @@ export async function beginComputerTurn(client: Client, target: z.input<typeof t
     if (m.appId !== scope.appId || m.windowId !== scope.windowId || m.width !== m.surfaceWidth
         || m.height !== m.surfaceHeight || m.capturedAt < start || m.capturedAt > Date.now())
       throw new Error("Wrong target, scale or capture time");
-    // Trusted local worker supplies PNGs. Cross-check IHDR without decoding the full frame.
-    const header = Buffer.from(image.data.slice(0, 32), "base64");
-    const end = Buffer.from(image.data.slice(-20), "base64").subarray(-12);
-    if (image.data.length < 76 || image.data.length % 4 !== 0 || end.toString("hex") !== "0000000049454e44ae426082")
-      throw new Error("Incomplete PNG frame");
-    if (header.length !== 24 || header.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452"
-        || header.readUInt32BE(16) !== m.width || header.readUInt32BE(20) !== m.height)
-      throw new Error("Image dimensions disagree with capture");
+    checkPngFrame(image.data, m.width, m.height);
     return Object.freeze({ ...m, data: image.data });
   }
 

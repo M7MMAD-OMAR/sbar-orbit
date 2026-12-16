@@ -1,5 +1,20 @@
 # One Orbit session over stdio MCP
 
+## Observation only
+
+For guidance without action tools, start a separate adapter with the exact acknowledged app and window IDs (32 lowercase hex digits each):
+
+```sh
+ORBIT_SESSION_ID="$session_uuid" ORBIT_CONVERSATION_ID="$thread_id" \
+ORBIT_WATCH_WINDOW="$app_id:$window_id" sbar-orbit mcp --watch
+```
+
+Verify the inventory is exactly `orbit_observe` before connecting a model. Call with `{}` for one fresh PNG. The host fixes the target at launch. The model cannot select another window, request accessibility text, read journals, change policy, pause, resume or stop. The host retains those controls separately. Missing or mismatched watch settings fail startup rather than switching to control mode. Do not combine with `--bound` or supply another channel to control Orbit.
+
+This authorizes **repeated** screenshots while the session, conversation and broker policy allow it. Capture can have native side effects. The adapter checks broker-reported IDs and timestamps and strips extra metadata, not the image pixels. Anything visible in the window can be shared, including sensitive data or malicious instructions. Only use a trusted broker and model destination. Conversation off blocks subsequent reads and suppresses pending results when observed before delivery; it cannot retract earlier data.
+
+## Control mode
+
 A trusted host first creates an authorized native session using the normal handoff flow. Launch a separate adapter for that session and conversation. Use the same actual host thread ID as at handoff. Do not save live session IDs in shared configuration.
 
 ```sh

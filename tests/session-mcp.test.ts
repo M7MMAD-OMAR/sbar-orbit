@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createSessionMcpServer } from "../src/session-mcp";
+import { ConversationUsage } from "../src/conversation-usage";
 import { planComputerCall } from "../src/model-actions";
 
 const launcher = process.platform === "win32"
@@ -68,6 +69,58 @@ test("session adapter fixes every call to its own Orbit session", async () => {
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
+
+test("watch exposes only one pinned image and filters foreign frames, errors and disabled reads", async () => {
+  const root = await mkdtemp(join(tmpdir(), "orbit-watch-")), socket = join(root, "broker.sock");
+  const appId = "a".repeat(32), windowId = "b".repeat(32), sessionId = crypto.randomUUID();
+  const usage = new ConversationUsage("watch-test", root);
+  const calls: unknown[] = [];
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  let mode = "fresh";
+  const broker = Bun.serve({ unix: socket, async fetch(request) {
+    calls.push(await request.json());
+    if (mode === "off") await usage.set("off");
+    if (mode === "error") return Response.json({ ok: false, error: { code: "POLICY_DENIED", message: "secret" } });
+    return Response.json({ ok: true, result: { appId, windowId: mode === "foreign" ? appId : windowId,
+      capturedAt: mode === "stale" ? 1 : Date.now(), width: 1, height: 1, surfaceWidth: 1, surfaceHeight: 1,
+      mimeType: "image/png", image: mode === "malformed" ? "YWJj" : png, title: "secret", tree: "secret" } });
+  } });
+  const client = new Client({ name: "watch-test", version: "1" });
+  try {
+    await client.connect(new StdioClientTransport({ command: launcher.command, args: [...launcher.args, "--watch"],
+      env: { ORBIT_SOCKET: socket, ORBIT_SESSION_ID: sessionId, ORBIT_CONVERSATION_ID: "watch-test",
+        ORBIT_WATCH_WINDOW: `${appId}:${windowId}`, ORBIT_USAGE_DIR: root }, stderr: "pipe" }));
+    expect((await client.listTools()).tools.map(x => x.name)).toEqual(["orbit_observe"]);
+    const ask = (name = "orbit_observe", args = {}) => client.callTool({ name, arguments: args });
+    for (const name of ["orbit_act", "orbit_pause", "orbit_resume", "orbit_stop", "orbit_journal", "orbit_narrow"])
+      expect((await ask(name)).isError).toBe(true);
+    expect((await ask(undefined, { conversationId: "other" })).isError).toBe(true);
+    expect(calls).toHaveLength(0);
+    const fresh = await ask(undefined, { windowId: appId, appId: windowId, sessionId: "other", format: "text", refs: true });
+    expect(fresh.isError).not.toBe(true);
+    expect(JSON.stringify(fresh)).toContain(png);
+    expect(JSON.stringify(fresh)).not.toContain("secret");
+    expect(calls).toEqual([{ method: "session.observe", params: { appId, windowId, sessionId } }]);
+    for (mode of ["foreign", "stale", "malformed", "error", "off", "disabled"]) {
+      const denied = await ask();
+      expect(denied.isError).toBe(true);
+      expect(JSON.stringify(denied)).not.toMatch(/secret|iVBOR|YWJj/);
+    }
+    expect(calls).toHaveLength(6);
+  } finally { await client.close(); broker.stop(true); await rm(root, { recursive: true, force: true }); }
+});
+
+test("watch never degrades to control or global tools", async () => {
+  const valid = `${"a".repeat(32)}:${"b".repeat(32)}`;
+  for (const [args, binding] of [[["--watch"], "bad"], [["--watch"], undefined], [["--bound"], valid],
+    [[], valid], [["--watch", "--bound"], valid], [[], ""]] as const) {
+    const child = Bun.spawn([launcher.command, ...launcher.args, ...args], { env: { PATH: process.env.PATH, HOME: tmpdir(),
+      ORBIT_WATCH_WINDOW: binding, ORBIT_SESSION_ID: args.length ? crypto.randomUUID() : undefined,
+      ORBIT_CONVERSATION_ID: "watch-test", ORBIT_SOCKET: "/tmp/unused.sock" }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    expect(await child.exited).toBe(2);
+    expect(await new Response(child.stdout).text()).toBe("");
+  }
+});
 
 test("session adapter refuses an invalid binding", () => {
   expect(() => createSessionMcpServer("/tmp/broker.sock", "not-a-session")).toThrow();
