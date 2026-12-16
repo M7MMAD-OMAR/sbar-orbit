@@ -76,3 +76,60 @@ test("guide launcher binds one read, requires consent and honors off before and 
     expect(requests).toHaveLength(2);
   } finally { broker.stop(true); model.stop(true); await rm(dir, { recursive: true, force: true }); }
 }, 20000);
+
+test("guide stream answers before EOF, binds destination and checks consent for every point", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "orbit-stream-"));
+  const socket = join(dir, "broker.sock"), usage = new ConversationUsage("stream-test", dir);
+  const tasks: string[] = [];
+  let captures = 0;
+  const broker = Bun.serve({ unix: socket, async fetch(req) {
+    if (!(await req.json()).params.watch) return new Response(null, { status: 400 });
+    captures++;
+    return Response.json({ ok: true, result: { ...frame(), observation: { mode: "passive-v1", cursorRefresh: "omitted" } } });
+  } });
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    tasks.push(await req.text());
+    return Response.json({ object: "chat.completion", id: "demo", choices: [{ index: 0, finish_reason: "stop",
+      message: { role: "assistant", content: JSON.stringify({ x: 0, y: 0 }) } }] });
+  } });
+  const start = () => Bun.spawn(["bin/sbar-orbit", "guide", "--share-stream", "-"], { env: { PATH: process.env.PATH, HOME: dir,
+    ORBIT_USAGE_DIR: dir, ORBIT_SOCKET: socket, ORBIT_CONVERSATION_ID: "stream-test" },
+    stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const doc = { ...target, sessionId: crypto.randomUUID(), port: model.port, model: "local", task: "Locate Save", count: 3 };
+  const line = (data: unknown) => JSON.stringify(data) + "\n";
+  const proc = start();
+  try {
+    const reader = proc.stdout.getReader();
+    for (const request of [doc, { task: "Locate Print" }]) {
+      proc.stdin.write(line(request));
+      await proc.stdin.flush();
+      const reply = await reader.read();
+      expect(reply.done).toBe(false);
+      expect(JSON.parse(new TextDecoder().decode(reply.value)).result.point).toEqual({ x: 0, y: 0 });
+    }
+    await usage.set("off");
+    proc.stdin.write(line({ task: "Locate Exit" }));
+    await proc.stdin.end();
+    expect(await proc.exited).not.toBe(0);
+    expect((await reader.read()).done).toBe(true);
+    expect(tasks[1]).toContain("Locate Print");
+    expect(captures).toBe(2);
+    await usage.set("on");
+    for (const input of [line(doc) + line({ task: "bad", port: 8081 }), line({ ...doc, count: 65 }),
+      "secret-invalid-json\n", JSON.stringify({ ...doc, count: 1 }).padEnd(65537) + "\n", JSON.stringify(doc)]) {
+      const bad = start();
+      bad.stdin.write(input); await bad.stdin.end();
+      expect(await bad.exited).not.toBe(0);
+      expect(await new Response(bad.stderr).text()).not.toContain("secret-invalid-json");
+    }
+    expect(captures).toBe(3);
+    expect(tasks).toHaveLength(3);
+    const good = start();
+    good.stdin.write(JSON.stringify({ ...doc, count: 2 }).padEnd(65536) + "\n"
+      + line({ task: "second" }) + line({ task: "third" }));
+    expect(await good.exited).toBe(0);
+    expect((await new Response(good.stdout).text()).trim().split("\n")).toHaveLength(2);
+    expect(tasks).toHaveLength(5);
+    expect(captures).toBe(5);
+  } finally { proc.kill(); broker.stop(true); model.stop(true); await rm(dir, { recursive: true, force: true }); }
+}, 15000);

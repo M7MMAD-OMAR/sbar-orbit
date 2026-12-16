@@ -15,6 +15,20 @@ printf '%s\n' '{"port":8080,"model":"your-model-id"}' | bin/sbar-orbit vision ch
 
 For all local chat requests, a returned model ID must match the requested ID exactly. Use the canonical name if the server resolves aliases. Each check sample includes `reportedModel`, or `null` if the server omitted it. This is a server assertion, not proof of which weights ran.
 
+## Repeated points without relaunching the CLI
+
+Use `guide --share-stream -` only from a trusted host that controls stdin. Each newline-terminated UTF-8 JSON request authorizes one new full window image and its task text. Do not connect a model or untrusted writer directly to this pipe. The first line is the one-shot document plus `count` (1 to 64, including the first task). Further lines can only specify `task`. The conversation, session, window, model, endpoint and timeout stay fixed.
+
+```sh
+ORBIT_CONVERSATION_ID='your-thread' bin/sbar-orbit guide --share-stream - <<'JSON'
+{"sessionId":"your-session-uuid","appId":"your-32-hex-app-id","windowId":"your-32-hex-window-id","port":8080,"model":"your-local-vision-model","count":2,"task":"Locate Save"}
+{"task":"Locate Print"}
+JSON
+```
+
+Send one line and wait for its JSON reply before sending the next. No images are cached between requests. Each line is limited to 65536 bytes excluding LF. The process exits after `count` replies without reading further tasks. Invalid input, early EOF, observed conversation off or any failed turn ends the stream with nonzero status and an error on stderr. Prior replies remain valid for their respective captures only. There is no idle timeout: close the pipe when done. Closing stdin does not cancel already submitted lines, and host permission must be current for each line.
+
+
 ## Ask for one point from the CLI
 
 From a checkout, use the same conversation that owns the acknowledged session. Replace all placeholders with your own identifiers and trusted local server settings. `--share-window` authorizes sending **one full window image and the task text** to that listener. Do not pass untrusted model output as this document.

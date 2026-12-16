@@ -200,13 +200,16 @@ try {
     await usage.assertEnabled();
     await writeCliOutput({ ok: true, result });
   } else if (command === "guide") {
-    if (owner || invocationArguments.length !== 3 || verb !== "--share-window" || arg !== "-" || mine)
-      throw new OrbitError("INVALID_REQUEST", "Use guide --share-window - with JSON on stdin, without owner privileges");
+    if (owner || mine || invocationArguments.length !== 3 || (verb !== "--share-window" && verb !== "--share-stream") || arg !== "-")
+      throw new OrbitError("INVALID_REQUEST", "Use guide --share-window|--share-stream - without owner privileges");
     if (!usage.conversationId) throw new OrbitError("CONVERSATION_REQUIRED", "Set ORBIT_CONVERSATION_ID for guidance");
-    const { guideWindow } = await import("./guide");
-    const result = await guideWindow(await actionDocument(arg), usage);
-    await usage.assertEnabled();
-    await writeCliOutput({ ok: true, result });
+    const { guideWindow, guideStream } = await import("./guide");
+    if (verb === "--share-stream") await guideStream(usage);
+    else {
+      const result = await guideWindow(await actionDocument(arg), usage);
+      await usage.assertEnabled();
+      await writeCliOutput({ ok: true, result });
+    }
   } else if (command === "usage") {
     if (!usage.conversationId) throw new OrbitError("CONVERSATION_REQUIRED", "Set ORBIT_CONVERSATION_ID for this conversation, or use usage on|off|status ID");
     if (!["on", "off", "status"].includes(verb ?? "") || fourth !== undefined) throw new OrbitError("INVALID_REQUEST", "Use usage on|off|status [ID]");
