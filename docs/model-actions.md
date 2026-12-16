@@ -1,4 +1,26 @@
-# Planning computer actions in a Bun host
+# Computer turns in a Bun host
+
+## Execute one approved decision
+
+Use one exclusive [bound client](bound-mcp.md) on the same machine as the trusted native worker. The host supplies the target and a cancellation signal. No provider SDK or key is required by Orbit.
+
+```ts
+import { beginComputerTurn } from "./src/computer-turn";
+
+const turn = await beginComputerTurn(client, { appId, windowId }, signal);
+// Host functions: authorize sharing, check the provider envelope and pending safety
+// checks, and return just the supported JSON payload described below.
+const payload = await propose(turn.frame, signal);
+await associateRequest(payload, turn.requestId);
+const after = await turn.execute(payload, reviewExactPlan);
+// Inspect after.data (base64 PNG) locally for the actual postcondition.
+```
+
+`reviewExactPlan` receives a copy and must resolve to `true`. Before writing, Orbit re-observes the target and compares the encoded PNG exactly. Even a blinking caret may invalidate a turn. This is not a lock: the UI can still change between check and dispatch. The host must serialize turns, avoid reusing provider calls, and abort the signal on cancellation. Use broker pause or stop for in-flight work. Aborting only suppresses future requests and discards late results.
+
+A turn is single-use even on refusal or failure. Do not resend. A successful write return means ordered OK receipts and a same-target 1:1 readback timestamped during the request, not proof the app accepted the change. PNG header and end checks are not full image decoding. Treat frames as untrusted data. The host decides whether to share them.
+
+## Compile only
 
 Use the source checkout and a [bound MCP client](bound-mcp.md). The host owns the conversation, target, request ID, provider credentials and approval UI. This helper translates JSON, not SDK responses or safety decisions. It makes no network or desktop calls.
 

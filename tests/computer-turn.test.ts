@@ -1,0 +1,89 @@
+import { test, expect } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { beginComputerTurn } from "../src/computer-turn";
+import { renderAct, renderObservation } from "../src/observation-output";
+
+const target = { appId: "a".repeat(32), windowId: "b".repeat(32) };
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const frame = () => ({ ...target, mimeType: "image/png", image: png, width: 1, height: 1, surfaceWidth: 1, surfaceHeight: 1, capturedAt: Date.now() });
+const receipt = { type: "move", index: 0, status: "ok" };
+const result = () => ({ ok: true, completed: 1, receipts: [receipt], capture: frame() });
+const move = { type: "move", x: 0, y: 0 };
+const input = { provider: "openai", actions: [move] };
+const allow = async () => true;
+
+test("both formats execute via a bound stdio client and read back one image", async () => {
+  const root = await mkdtemp(join(tmpdir(), "orbit-turn-")), socket = join(root, "broker.sock");
+  const sessionId = crypto.randomUUID();
+  const calls: unknown[] = [];
+  const broker = Bun.serve({ unix: socket, async fetch(request) {
+    const body = await request.json() as { method: string };
+    calls.push(body);
+    return Response.json({ ok: true, result: body.method === "session.act" ? result() : frame() });
+  } });
+  const client = new Client({ name: "turn", version: "1" });
+  try {
+    const launcher = process.platform === "win32"
+      ? { command: process.execPath, args: [resolve("src/mcp.ts"), "--bound"] }
+      : { command: resolve("bin/sbar-orbit"), args: ["mcp", "--bound"] };
+    await client.connect(new StdioClientTransport({ ...launcher,
+      env: { ORBIT_SOCKET: socket, ORBIT_SESSION_ID: sessionId, ORBIT_CONVERSATION_ID: "turn-test",
+        ORBIT_USAGE_DIR: join(root, "usage") }, stderr: "pipe" }));
+    for (const data of [input, { provider: "anthropic", input: { action: "mouse_move", coordinate: [0, 0] } }]) {
+      const turn = await beginComputerTurn(client, target, new AbortController().signal);
+      expect(turn.frame.data).toBe(png);
+      const after = await turn.execute(data, async plan => {
+        if (plan.name !== "orbit_act") return false;
+        plan.arguments.actions.length = 0; // The reviewer receives a copy.
+        return true;
+      });
+      expect(after.data).toBe(png);
+      await expect(turn.execute(data, allow)).rejects.toThrow("consumed");
+      const read = { method: "session.observe", params: { sessionId, ...target } };
+      expect(calls.splice(0)).toEqual([read, read, { method: "session.act", params: { sessionId, requestId: turn.requestId,
+        actions: [{ ...target, ...move }], capture: { format: "image" } } }]);
+    }
+  } finally {
+    await client.close(); broker.stop(true); await rm(root, { recursive: true, force: true });
+  }
+}, 15000);
+
+for (const failure of ["denied", "abort", "changed", "scaled", "stale", "dimensions", "wrong target"])
+  test(`no write after ${failure}`, async () => {
+    const controller = new AbortController(), calls: string[] = [];
+    const turn = await beginComputerTurn({ async callTool(plan) {
+      calls.push(plan.name);
+      const value = frame();
+      if (calls.length === 2) {
+        if (failure === "abort") controller.abort();
+        if (failure === "changed") value.image = png.replace("mNk", "mNl");
+        if (failure === "scaled") value.surfaceWidth++;
+        if (failure === "stale") value.capturedAt = 1;
+        if (failure === "dimensions") value.width = value.surfaceWidth = 2;
+        if (failure === "wrong target") value.windowId = target.appId;
+      }
+      return renderObservation(value);
+    } }, target, controller.signal);
+    await expect(turn.execute(input, async () => failure !== "denied")).rejects.toThrow();
+    expect(calls).toEqual(Array(failure === "denied" ? 1 : 2).fill("orbit_observe"));
+  });
+
+for (const missing of [{ receipts: [] }, { receipts: [{ ...receipt, index: 1 }] }, { receipts: [{ ...receipt, status: "uncertain" }] },
+  { captureError: {} }, { capture: undefined }, { capture: { ...frame(), expired: true, capturedAt: Date.now() } },
+  { capture: { ...frame(), image: png.slice(0, 32) } }, { completed: 0 }, { ok: false }])
+  test(`no replay after incomplete ${Object.keys(missing)[0]}`, async () => {
+    let writes = 0;
+    const turn = await beginComputerTurn({ async callTool(plan) {
+      if (plan.name === "orbit_observe") return renderObservation(frame());
+      writes++;
+      const capture = "capture" in missing && missing.capture ? { ...missing.capture, capturedAt: Date.now() } : undefined;
+      return renderAct({ ...result(), ...missing, ...(capture ? { capture } : {}) });
+    } }, target, new AbortController().signal);
+    await expect(turn.execute(input, allow)).rejects.toThrow();
+    await expect(turn.execute(input, allow)).rejects.toThrow("consumed");
+    expect(writes).toBe(1);
+  });
