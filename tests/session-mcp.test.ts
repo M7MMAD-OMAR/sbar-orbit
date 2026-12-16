@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createSessionMcpServer } from "../src/session-mcp";
+import { planComputerCall } from "../src/model-actions";
 
 const launcher = process.platform === "win32"
   ? { command: process.execPath, args: [resolve("src/mcp.ts")] }
@@ -50,6 +51,15 @@ test("session adapter fixes every call to its own Orbit session", async () => {
     ]);
     expect((await tool(a, "orbit_create", {})).isError).toBe(true);
     expect(requests).toHaveLength(2);
+    const host = { appId: action.appId, windowId: action.windowId, width: 10, height: 10 };
+    const move = { type: "move", x: action.x, y: action.y };
+    const batch = planComputerCall({ ...host, requestId: "batch" }, { provider: "openai", actions: Array(16).fill(move) });
+    const single = planComputerCall({ ...host, requestId: "single" },
+      { provider: "anthropic", input: { action: "mouse_move", coordinate: [5, 6] } });
+    for (const plan of [batch, single]) expect((await a.callTool(plan)).isError).not.toBe(true);
+    expect(requests.slice(2)).toEqual([16, 1].map(count => ({ method: "session.act", params: {
+      sessionId: first, requestId: count === 16 ? "batch" : "single", actions: Array(count).fill(action), capture: { format: "image" },
+    } })));
     expect((await tool(a, "orbit_stop", { sessionId: second })).isError).not.toBe(true);
     expect(requests.at(-1)).toEqual({ method: "session.stop", params: { sessionId: first } });
   } finally {
