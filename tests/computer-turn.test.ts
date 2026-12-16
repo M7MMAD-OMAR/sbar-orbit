@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { beginComputerTurn } from "../src/computer-turn";
+import { beginComputerTurn, beginVerifiedTurn } from "../src/computer-turn";
 import { executeProviderResponse } from "../src/provider-turn";
 import { executeStoredResponse, initializeProviderClaims } from "../src/provider-claims";
 import { renderAct, renderObservation } from "../src/observation-output";
@@ -14,7 +14,7 @@ const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQU
 const frame = () => ({ ...target, mimeType: "image/png", image: png, width: 1, height: 1, surfaceWidth: 1, surfaceHeight: 1, capturedAt: Date.now() });
 const receipt = { type: "move", index: 0, status: "ok" };
 const result = () => ({ ok: true, completed: 1, receipts: [receipt], capture: frame() });
-const move = { type: "move", x: 0, y: 0 };
+const move = { type: "move", x: 0, y: 0 } as const;
 const input = { provider: "openai", actions: [move] };
 const allow = async () => true;
 const call = { type: "computer_call", id: "item", call_id: "open", status: "completed", pending_safety_checks: [], actions: [move] };
@@ -40,7 +40,16 @@ test("both formats execute via a bound stdio client and read back one image", as
       env: { ORBIT_SOCKET: socket, ORBIT_SESSION_ID: sessionId, ORBIT_CONVERSATION_ID: "turn-test",
         ORBIT_USAGE_DIR: join(root, "usage") }, stderr: "pipe" }));
     for (const [provider, data] of [["openai", response], ["anthropic", message]] as const) {
-      const turn = await beginComputerTurn(client, target, new AbortController().signal);
+      let verified = 0;
+      const turn = await beginVerifiedTurn(client, target, new AbortController().signal, async ({ before, after, plan }) => {
+        expect(calls).toHaveLength(3);
+        expect(before).toBe(turn.frame);
+        expect(after).not.toBe(before);
+        expect(after.data).toBe(png);
+        expect(plan.arguments.actions).toEqual([{ ...target, ...move }]);
+        verified++;
+        return true;
+      });
       expect(turn.frame.data).toBe(png);
       const { frame: after, block } = await executeProviderResponse(turn, provider, data, async binding => {
         expect(binding).toEqual({ provider, requestId: turn.requestId, responseId: data.id,
@@ -52,6 +61,7 @@ test("both formats execute via a bound stdio client and read back one image", as
         return true;
       });
       expect(after.data).toBe(png);
+      expect(verified).toBe(1);
       expect(block).toEqual(provider === "openai"
         ? { type: "computer_call_output", call_id: "open", output: { type: "computer_screenshot", image_url: `data:image/png;base64,${png}` } }
         : { type: "tool_result", tool_use_id: "anth", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: png } }] });
@@ -64,6 +74,57 @@ test("both formats execute via a bound stdio client and read back one image", as
     await client.close(); broker.stop(true); await rm(root, { recursive: true, force: true });
   }
 }, 15000);
+
+test("verified turns reject batches and read-only proposals before review", async () => {
+  const calls: string[] = [];
+  for (const actions of [[move, move], [{ type: "screenshot" }]]) {
+    const turn = await beginVerifiedTurn({ async callTool(plan) {
+      calls.push(plan.name); return renderObservation(frame());
+    } }, target, new AbortController().signal, allow);
+    await expect(turn.execute({ provider: "openai", actions }, async () => {
+      calls.push("review"); return true;
+    })).rejects.toThrow("exactly one");
+    await expect(turn.execute(input, allow)).rejects.toThrow("consumed");
+  }
+  expect(calls).toEqual(["orbit_observe", "orbit_observe"]);
+});
+
+test("postcondition failure suppresses provider output and spends the durable claim", async () => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), "orbit-verify-"));
+  const root = join(dir, "ledger"), calls: string[] = [];
+  try {
+    initializeProviderClaims(root);
+    const run = async () => {
+      const turn = await beginVerifiedTurn({ async callTool(plan) {
+        calls.push(plan.name);
+        return plan.name === "orbit_act" ? renderAct(result()) : renderObservation(frame());
+      } }, target, new AbortController().signal, async ({ before, after }) => {
+        calls.push("verify"); return before.data !== after.data;
+      });
+      return executeStoredResponse(root, turn, "openai", response, allow);
+    };
+    await expect(run()).rejects.toThrow("Postcondition unconfirmed");
+    await expect(run()).rejects.toThrow("Unclaimed");
+    expect(calls).toEqual(["orbit_observe", "orbit_observe", "orbit_act", "verify", "orbit_observe"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("abort during stalled approval or verification discards the turn", async () => {
+  for (const stage of ["review", "verify"]) {
+    const calls: string[] = [], controller = new AbortController(), started = Promise.withResolvers<void>();
+    const wait = async () => { started.resolve(); return new Promise<boolean>(() => {}); };
+    const turn = await beginVerifiedTurn({ async callTool(plan) {
+      calls.push(plan.name);
+      return plan.name === "orbit_act" ? renderAct(result()) : renderObservation(frame());
+    } }, target, controller.signal, stage === "verify" ? wait : allow);
+    const pending = turn.execute(input, stage === "review" ? wait : allow);
+    await started.promise;
+    controller.abort(new Error("owner cancelled"));
+    await expect(pending).rejects.toThrow("owner cancelled");
+    await expect(turn.execute(input, allow)).rejects.toThrow("consumed");
+    expect(calls.filter(name => name === "orbit_act")).toHaveLength(stage === "review" ? 0 : 1);
+  }
+}, 1500);
 
 test("refused provider call stays spent on a later host turn", async () => {
   const dir = await mkdtemp(join(await realpath(tmpdir()), "orbit-replay-"));

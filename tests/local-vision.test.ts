@@ -11,7 +11,7 @@ const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQU
 const frame = () => ({ ...target, mimeType: "image/png", image: png, width: 1, height: 1, surfaceWidth: 1, surfaceHeight: 1, capturedAt: Date.now() });
 const receipt = { type: "move", index: 0, status: "ok" };
 const result = () => ({ ok: true, completed: 1, receipts: [receipt], capture: frame() });
-const move = { type: "move", x: 0, y: 0 };
+const move = { type: "move", x: 0, y: 0 } as const;
 const allow = async () => true;
 const guide = { mode: "guide" } as const;
 const point = { x: 0, y: 0 };
@@ -60,6 +60,26 @@ test("point on authorized frame without input or host identifiers", async () => 
     expect(JSON.parse(raw).messages[1].content).toEqual([{ type: "text", text: f.config.task },
       { type: "image_url", image_url: { url: `data:image/png;base64,${png}` } }]);
   } finally { f.server.stop(true); }
+});
+
+test("verified local proposal requires actual host confirmation after the action", async () => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), "orbit-local-"));
+  const store = join(dir, "ledger");
+  let prompt = "";
+  const f = fixture(async req => {
+    prompt = (await req.json()).messages[0].content;
+    return Response.json(completion({ actions: [move] }));
+  });
+  try {
+    initializeProviderClaims(store);
+    await expect(f.run({ mode: "act", store, approve: allow, verify: async ({ plan }, signal) => {
+      expect(signal).toBe(f.controller.signal);
+      expect(plan.arguments.actions).toEqual([{ ...target, ...move }]);
+      f.calls.push("verify"); return false;
+    } })).rejects.toThrow("Postcondition unconfirmed");
+    expect(prompt).toContain("exactly one action");
+    expect(f.calls).toEqual(["orbit_observe", "orbit_observe", "orbit_act", "verify"]);
+  } finally { f.server.stop(true); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("local actions require a fresh completion, recheck and exact approval", async () => {

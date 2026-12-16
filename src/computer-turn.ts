@@ -16,8 +16,33 @@ const response = z.object({ isError: z.literal(false).optional(), structuredCont
 const report = z.object({ ok: z.literal(true), completed: z.number().int(), captureError: z.never().optional(),
   receipts: z.array(z.object({ index: z.number().int(), type: z.string(), status: z.literal("ok") })) });
 
+type Frame = Readonly<z.output<typeof metadata> & { data: string }>;
+type Verify = (evidence: { before: Frame; after: Frame; plan: Extract<Plan, { name: "orbit_act" }> },
+  signal: AbortSignal) => Promise<boolean>;
+
+export async function decision(signal: AbortSignal, ask: () => Promise<boolean>) {
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers<never>();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try { return await Promise.race([cancelled.promise, Promise.resolve().then(() => {
+    signal.throwIfAborted();
+    return ask();
+  })]); } finally { signal.removeEventListener("abort", abort); }
+}
+
 /** One host-owned decision. Never resend after a failed readback: input may have arrived. */
-export async function beginComputerTurn(client: Client, target: z.input<typeof targetSchema>, signal: AbortSignal) {
+export function beginComputerTurn(client: Client, target: z.input<typeof targetSchema>, signal: AbortSignal) {
+  return createTurn(client, target, signal);
+}
+
+/** Require an independent host verdict on exactly one input before returning any result. */
+export async function beginVerifiedTurn(client: Client, target: z.input<typeof targetSchema>, signal: AbortSignal, verify: Verify) {
+  if (typeof verify !== "function") throw new Error("Missing host verifier");
+  return createTurn(client, target, signal, verify);
+}
+
+async function createTurn(client: Client, target: z.input<typeof targetSchema>, signal: AbortSignal, verify?: Verify) {
   const scope = targetSchema.parse(target);
   const observe = { name: "orbit_observe", arguments: { ...scope, mode: "image" } } as const;
   async function send(plan: Plan) {
@@ -55,11 +80,20 @@ export async function beginComputerTurn(client: Client, target: z.input<typeof t
     used = true;
     signal.throwIfAborted();
     const plan = planComputerCall({ ...scope, width: frame.width, height: frame.height, requestId }, payload);
-    if (await approve(structuredClone(plan)) !== true) throw new Error("Plan not approved");
+    if (verify && (plan.name !== "orbit_act" || plan.arguments.actions.length !== 1))
+      throw new Error("Verification requires exactly one action");
+    if (await decision(signal, () => approve(structuredClone(plan))) !== true) throw new Error("Plan not approved");
     if (plan.name === "orbit_observe") return send(plan);
     const current = await send(observe);
     if (current.data !== frame.data) throw new Error("Frame changed before dispatch");
-    return send(plan);
+    const evidencePlan = verify && structuredClone(plan);
+    const after = await send(plan);
+    if (verify && evidencePlan) {
+      const verified = await decision(signal, () => verify({ before: frame, after, plan: evidencePlan }, signal));
+      signal.throwIfAborted();
+      if (verified !== true) throw new Error("Postcondition unconfirmed after input; do not retry");
+    }
+    return after;
   }
   return Object.freeze({ requestId, frame, execute, signal, discard() { used = true; } });
 }

@@ -93,6 +93,26 @@ const result = await localVisionTurn(client, target, signal, { ...config, task: 
 
 The server must return one non-streaming `chat.completion` choice with `finish_reason: "stop"` and plain JSON assistant content. Guidance accepts only integer `{x,y}` within the image. Action mode accepts `{"actions":[...]}` with 1 to 16 moves, left clicks or typing actions in the OpenAI format below. The response body limit is 64 KiB and the HTTP deadline defaults to 30 seconds (`timeoutMs`, maximum 120000). Repeated IDs block execution even across local models sharing the ledger.
 
+## Require a verified result after one action
+
+For input that needs a checked outcome, use `beginVerifiedTurn` instead of `beginComputerTurn`. The trusted host defines the expected result before asking the model. For example, after clicking a tab, check whether its panel is visible in the new image. A receipt, any pixel change, or a model claiming success is not proof.
+
+```ts
+import { beginVerifiedTurn } from "./src/computer-turn";
+import { executeStoredResponse } from "./src/provider-claims";
+
+// Host functions: check the specific expected UI state locally and ask before sharing.
+const verify = async ({ before, after, plan }, signal) =>
+  confirmExpectedPanel(before.data, after.data, plan, signal);
+const turn = await beginVerifiedTurn(client, target, signal, verify);
+const response = await authorizeAndRequestProposal(turn.frame, signal);
+const result = await executeStoredResponse(storePath, turn, provider, response, reviewExactPlan);
+```
+
+The same gate is available to local Chat Completions by adding `verify` to the `mode: "act"` options. Verified turns reject batches and screenshot-only proposals before review. They still require exact approval and a matching pre-dispatch image. After successful receipts, the verifier gets the original and returned frames, a separate copy of the approved plan and the cancellation signal. Only a strict `true` releases the result. It never sends the readback to the model automatically.
+
+Use a timeout signal and dismiss host prompts on abort. Cancellation stops waiting for a pending review or verdict, not the callback itself or input already in flight. A late render, failing verifier, missing frame or cancellation can leave the outcome unknown. Do not retry input. Inspect the app first. A claimed response stays spent. For unchecked batches the host still owns all postcondition checks.
+
 ## Execute one approved decision
 
 Use one exclusive [bound client](bound-mcp.md) on the same machine as the trusted native worker. The host supplies the target and a cancellation signal. No provider SDK or key is required by Orbit.
