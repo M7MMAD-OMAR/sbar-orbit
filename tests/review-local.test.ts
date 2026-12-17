@@ -12,13 +12,14 @@ test("private pipe host binds disclosure, input and outcome to separate decision
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   const events: string[] = [];
   const usage = new ConversationUsage("review", root);
-  const generation = crypto.randomUUID(), inputRevision = crypto.randomUUID();
+  let generation = crypto.randomUUID(), inputRevision = crypto.randomUUID();
   const broker = Bun.serve({ unix: socket, async fetch(req) {
     const { method, params } = await req.json();
     if (method === "caller.detach") return Response.json({ ok: true, result: {} });
     if (params.sessionId !== sessionId) throw new Error();
     if (params.guidance === generation) return Response.json({ ok: true, result: { activeGeneration: generation } });
     if (method === "session.act" && (params.capture.reviewGeneration !== generation || params.capture.inputRevision !== inputRevision)) throw new Error();
+    if (method === "session.act") inputRevision = crypto.randomUUID();
     events.push(method);
     const capture = { ...target, mimeType: "image/png", image: png, width: 1, height: 1,
       surfaceWidth: 1, surfaceHeight: 1, capturedAt: Date.now() };
@@ -43,15 +44,15 @@ test("private pipe host binds disclosure, input and outcome to separate decision
     return Response.json({ object: "chat.completion", model: "test", id, choices: [{ index: 0, finish_reason: "stop",
       message: { role: "assistant", content: JSON.stringify({ actions: [{ type: "move", x: 0, y: 0 }] }) } }] });
   } });
-  async function run(mode: string, protocol?: "ollama") {
+  async function run(mode: string, protocol?: "ollama" | "openai", stream = false) {
     events.length = 0;
-    const proc = Bun.spawn([process.execPath, "scripts/review-local.ts"], { stdin: "pipe", stdout: "pipe", stderr: "pipe",
+    const proc = Bun.spawn([process.execPath, "scripts/review-local.ts", ...(stream ? ["--stream"] : [])], { stdin: "pipe", stdout: "pipe", stderr: "pipe",
       env: { HOME: root, PATH: process.env.PATH, ORBIT_USAGE_DIR: root, ORBIT_CONVERSATION_ID: "review",
         ORBIT_SESSION_ID: sessionId, ORBIT_SOCKET: socket, ORBIT_CLAIMS_DIR: store } });
     const send = async (value: unknown) => { proc.stdin.write(JSON.stringify(value) + "\n"); await proc.stdin.flush(); };
     try {
-      await send({ ...target, protocol, port: model.port, model: "test", task: "private task" });
-      let pending = "", previous = "";
+      await send({ ...target, ...(stream ? { count: 2 } : {}), protocol, port: model.port, model: "test", task: "private task" });
+      let pending = "", previous = "", first = "";
       let approvedId: string | undefined;
       const stages: string[] = [];
       for await (const chunk of proc.stdout.pipeThrough(new TextDecoderStream())) {
@@ -60,7 +61,22 @@ test("private pipe host binds disclosure, input and outcome to separate decision
         const { stage, evidence, nonce, requestId } = JSON.parse(pending);
         pending = "";
         stages.push(stage);
-        if (stage === "verified") { expect(requestId).toBe(approvedId); continue; }
+        if (stage === "verified") {
+          expect(requestId).toBe(approvedId);
+          if (stream && stages.length === 4) {
+            if (mode === "pause") generation = crypto.randomUUID();
+            id += "-next";
+            await send({ task: "next", ...(mode === "redirect" ? { port: 1 } : {}) });
+          }
+          continue;
+        }
+        if (stream && stages.length === 5) expect(evidence.task).toBe("next");
+        if (stream && stages.length === 6) {
+          expect(nonce).not.toBe(first);
+          expect(evidence.arguments.requestId).not.toBe(approvedId);
+          if (mode === "reuse") { await send({ stage, nonce: first, accept: true }); continue; }
+        }
+        if (stage === "approve") first ||= nonce;
         if (stage === "share") { expect(evidence.frame.data).toBe(png); expect(evidence.protocol).toBe(protocol ?? "openai"); }
         if (stage === "approve") {
           approvedId = evidence.arguments.requestId;
@@ -101,6 +117,14 @@ test("private pipe host binds disclosure, input and outcome to separate decision
     id = "fresh";
     expect(await run("approve", "ollama")).toEqual(["share", "approve"]);
     expect(events).toEqual(["session.observe", "model"]);
+    const complete = ["share", "approve", "verify", "verified"];
+    for (const mode of ["ok", "reuse", "redirect", "pause"]) {
+      id = "stream-" + mode;
+      const suffix = mode === "ok" ? complete : mode === "reuse" ? ["share", "approve"] : [];
+      expect(await run(mode, "openai", true)).toEqual([...complete, ...suffix]);
+      expect(events.filter(e => e === "session.act")).toHaveLength(mode === "ok" ? 2 : 1);
+      expect(events.filter(e => e === "model")).toHaveLength(suffix.length ? 2 : 1);
+    }
     const file = join(root, "request.json");
     await Bun.write(file, JSON.stringify({ ...target, port: model.port, model: "test", task: "private task" }));
     for (id of ["terminal-ok", "terminal-cancel"]) {

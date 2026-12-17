@@ -36,7 +36,8 @@ async function* documents() {
 async function run() {
   const { ORBIT_CONVERSATION_ID: thread, ORBIT_SESSION_ID: sessionId, ORBIT_SOCKET: socket,
     ORBIT_CLAIMS_DIR: store, ORBIT_USAGE_DIR: root } = process.env;
-  if (process.argv.length !== 2 || process.stdin.isTTY || process.stdout.isTTY || process.env.ORBIT_WATCH_WINDOW !== undefined
+  const stream = process.argv.length === 3 && process.argv[2] === "--stream";
+  if ((!stream && process.argv.length !== 2) || process.stdin.isTTY || process.stdout.isTTY || process.env.ORBIT_WATCH_WINDOW !== undefined
       || !sessionId || !validSessionBinding(sessionId) || !thread || !isCanonicalConversationId(thread)
       || !socket || !isAbsolute(socket) || !store || !isAbsolute(store)) throw new Error();
   const usageDir = root ?? join(stateDirectory(), "usage");
@@ -52,7 +53,10 @@ async function run() {
     signal.addEventListener("abort", cancel, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const execute = async () => {
-      const { appId, windowId, ...config } = input.parse((await lines.next()).value);
+      const first = (await lines.next()).value;
+      const { appId, windowId, count, ...config } = stream
+        ? input.extend({ count: z.number().int().min(1).max(16) }).parse(first)
+        : { ...input.parse(first), count: 1 };
       const target = { appId, windowId };
       const watch = { ...target, sessionId, watch: true };
       let epoch: string | undefined;
@@ -76,7 +80,9 @@ async function run() {
           const frame = await call(socket, "session.observe", { ...watch, guidance: true }, signal);
           const current = z.object({ guidanceGeneration: z.string().uuid(), inputRevision: z.string().uuid() }).parse(frame);
           if (!epoch) { epoch = current.guidanceGeneration; inputRevision = current.inputRevision; monitor(); }
-          else if (current.guidanceGeneration !== epoch || current.inputRevision !== inputRevision) throw new Error();
+          else if (current.guidanceGeneration !== epoch) throw new Error();
+          else if (inputRevision === undefined) inputRevision = current.inputRevision;
+          else if (current.inputRevision !== inputRevision) throw new Error();
           return renderObservation(passiveFrame(frame, target, started));
         }
         if (!epoch) throw new Error();
@@ -98,13 +104,24 @@ async function run() {
         signal.throwIfAborted();
         return ok;
       }
-      const result = await localVisionTurn(client, { appId, windowId }, signal, config,
-        async source => review("share", source), { mode: "act", store,
-          approve: async plan => review("approve", plan),
-          verify: async evidence => review("verify", evidence) });
-      await usage.assertEnabled();
-      if (result.mode !== "act") throw new Error();
-      return { stage: "verified", requestId: result.requestId };
+      for (let index = 0; index < count; index++) {
+        if (index) {
+          config.task = input.pick({ task: true }).parse((await lines.next()).value).task;
+          await confirm();
+          inputRevision = undefined;
+        }
+        const result = await localVisionTurn(client, target, signal, config,
+          async source => review("share", source), { mode: "act", store,
+            approve: async plan => review("approve", plan),
+            verify: async evidence => review("verify", evidence) });
+        await usage.assertEnabled();
+        signal.throwIfAborted();
+        if (result.mode !== "act") throw new Error();
+        const receipt = { stage: "verified", requestId: result.requestId };
+        if (index + 1 === count) return receipt;
+        await writeCliOutput(receipt);
+      }
+      throw new Error();
     };
     try { return await Promise.race([aborted.promise, execute()]); }
     finally {

@@ -123,6 +123,12 @@ Read complete JSON lines from stdout. Each challenge contains `stage`, `sessionI
 
 For each stage reply with `{"stage":"share","nonce":"<received nonce>","accept":true}` using the actual stage and fresh nonce. Decline with `false` or close stdin. Never auto-accept, log frames or route these pipes to an agent. Only `verified` with the matching plan request ID and exit 0 confirms completion. A refusal, stale nonce, usage off, missing reply or timeout (120 seconds overall) cannot undo input. Inspect before retrying. Use owner pause/stop for in-flight work. The bridge does not open apps, manage workspace isolation or expose a listener. See `tests/review-local.test.ts` for a synthetic pipe client.
 
+### Reuse the bridge for short sessions
+
+For a private host handling multiple actions, launch `bun scripts/review-local.ts --stream`. Include `"count":2` (1 to 16) alongside the normal first request fields. After the first matching `verified` receipt, send one new line such as `{"task":"Select the next layer"}`. Only the task can change. Repeat until the declared count is reached. Wait for each receipt before requesting another turn. The terminal client uses one-shot mode.
+
+The same session, target, model, endpoint and generation stay pinned. Every turn starts with a new observation and requires three new decisions. There is no batch approval. A refusal, expired conversation, observed generation change or invalid follow-up ends the stream. The original 120 second deadline covers the entire stream including idle time. Require every matching receipt and exit 0 for overall success. An incomplete stream does not roll back previous actions.
+
 Use a matching broker build. The private host calls the session socket directly as an adapter. It requests passive frames and checks session continuity before and after decisions and on a 75 ms timer. An owner pause invalidates the review even after resume with identical pixels. The broker checks both `capture.reviewGeneration` and `capture.inputRevision` before dispatch. A competing Orbit input in the same session invalidates the pending approval, even if delivery fails or the pixels look identical. This does not detect input outside the broker. Older brokers without both fields cannot run the reviewed action. Start a fresh review after interruption. This check is not a lock on pixels or a way to undo actions that already reached the application.
 
 ## Require a verified result after one action
