@@ -93,6 +93,14 @@ const result = await localVisionTurn(client, target, signal, { ...config, task: 
 
 The server must return one non-streaming `chat.completion` choice with `finish_reason: "stop"` and plain JSON assistant content. Guidance accepts only integer `{x,y}` within the image. Action mode accepts `{"actions":[...]}` with 1 to 16 moves, left clicks or typing actions in the OpenAI format below. The response body limit is 64 KiB and the HTTP deadline defaults to 30 seconds (`timeoutMs`, maximum 120000). Repeated IDs block execution even across local models sharing the ledger.
 
+## Review visually in a private Kitty terminal (experimental)
+
+From a trusted local Kitty window that no agent can read or operate, run `bun scripts/review-terminal.ts /path/to/request.json` from the checkout. Use the bridge environment and one request object described below. No model should launch this command or control the terminal. Do not use terminal recording, multiplexers, remote control or shared panes. The TTY check is not authentication.
+
+Use a large window (try 120 columns and 40 rows). Inspect the target, task, endpoint and full image before sharing, then the exact action on that image before dispatch, then the resulting image before confirming success. The client waits for Kitty graphics acknowledgement and a fresh 4-digit code at each stage. Type the code without Enter. Press Esc to cancel. Resizing, unexpected input, a missing acknowledgement or the 120 second bridge deadline prevents completion. Cancellation does not retract submitted input. Inspect the app before retrying.
+
+Images are scaled previews. Text uses ASCII JSON escapes for non-ASCII characters and control codes. Cancel if anything is unclear or cropped. The terminal client never starts a listener or writes screenshots to files. Protocol tests emulate Kitty replies in a pseudo-terminal, not real graphics rendering.
+
 ## Run the one-shot local review bridge
 
 From a trusted checkout, spawn `bun scripts/review-local.ts` with private stdin, stdout and stderr pipes. Both stdin and stdout must be noninteractive. This is a trusted host protocol, not a tool to hand to a model. Use an existing isolated session with no other writer. Set `ORBIT_CONVERSATION_ID`, `ORBIT_SESSION_ID`, absolute `ORBIT_SOCKET` and absolute `ORBIT_CLAIMS_DIR` (provision once with `initializeProviderClaims` as below). Use the same absolute `ORBIT_USAGE_DIR` as the host if overriding the default. No owner credentials.

@@ -101,6 +101,38 @@ test("private pipe host binds disclosure, input and outcome to separate decision
     id = "fresh";
     expect(await run("approve", "ollama")).toEqual(["share", "approve"]);
     expect(events).toEqual(["session.observe", "model"]);
+    const file = join(root, "request.json");
+    await Bun.write(file, JSON.stringify({ ...target, port: model.port, model: "test", task: "private task" }));
+    for (id of ["terminal-ok", "terminal-cancel"]) {
+      events.length = 0;
+      let output = "";
+      const prompts: string[] = [];
+      const proc = Bun.spawn([process.execPath, "scripts/review-terminal.ts", file], {
+        env: { HOME: root, PATH: process.env.PATH, TERM: "xterm-kitty", KITTY_WINDOW_ID: "1", ORBIT_USAGE_DIR: root,
+          ORBIT_CONVERSATION_ID: "review", ORBIT_SESSION_ID: sessionId, ORBIT_SOCKET: socket, ORBIT_CLAIMS_DIR: store },
+        terminal: { cols: 110, rows: 36, data(tty, data) {
+          output += Buffer.from(data).toString();
+          const image = /a=T,f=100,C=1,i=([0-9]+),/.exec(output);
+          if (image && output.includes(png)) {
+            output = "";
+            tty.write(String.fromCharCode(27) + "_Gi=" + image[1] + ";OK" + String.fromCharCode(27, 92));
+          }
+          const prompt = /type ([0-9]{4}) to (share|approve|verify)/.exec(output);
+          if (prompt) {
+            prompts.push(prompt[2]!);
+            output = "";
+            tty.write(id === "terminal-cancel" && prompt[2] === "approve" ? "q" : prompt[1]!);
+          }
+        } } });
+      const timeout = setTimeout(() => proc.kill(), 3500);
+      try {
+        const status = await proc.exited;
+        const ok = id === "terminal-ok";
+        expect(prompts).toEqual(ok ? ["share", "approve", "verify"] : ["share", "approve"]);
+        expect(status).toBe(ok ? 0 : 1);
+        expect(events.filter(e => e === "session.act")).toHaveLength(ok ? 1 : 0);
+      } finally { clearTimeout(timeout); proc.terminal?.close(); }
+    }
     id = "second";
     expect(await run("verify")).toEqual(["share", "approve", "verify"]);
     expect(events.filter(e => e === "session.act")).toHaveLength(1);

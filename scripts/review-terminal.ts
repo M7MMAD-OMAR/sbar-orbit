@@ -1,0 +1,152 @@
+import { join } from "node:path";
+import { randomInt } from "node:crypto";
+import { z } from "zod";
+import { checkPngFrame } from "../src/png-frame";
+
+const target = { appId: z.string(), windowId: z.string() };
+const frame = z.object({ ...target, data: z.string(), width: z.number().int().positive(), height: z.number().int().positive() });
+const plan = z.object({ arguments: z.object({ requestId: z.string().uuid(), actions: z.tuple([z.object(target).passthrough()]) }) });
+const stages = ["share", "approve", "verify"] as const;
+const clear = "\u001b[2J\u001b[H";
+const graphics = (body: string) => `\u001b_G${body}\u001b\\`;
+const remove = (id: number) => graphics(`a=d,d=I,i=${id},q=2`);
+// Render all provider strings as ASCII JSON, including controls and bidi overrides.
+function literal(value: unknown) {
+  return JSON.stringify(value).replace(/[^ -~]/g, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+export function reviewer(sessionId: string) {
+  let index = 0;
+  let before: z.output<typeof frame> | undefined;
+  let action = "", requestId = "", task = "";
+  return (document: unknown, columns: number, rows: number) => {
+    const { stage, nonce, evidence } = z.object({ stage: z.enum(stages), sessionId: z.literal(sessionId),
+      nonce: z.string().uuid(), evidence: z.unknown() }).parse(document);
+    if (stage !== stages[index++] || columns < 80 || rows < 25) throw new Error();
+    let details: string[];
+    if (stage === "share") {
+      const source = z.object({ frame, task: z.string(), model: z.string(), protocol: z.enum(["ollama", "openai"]), port: z.number().int() }).parse(evidence);
+      before = source.frame;
+      task = literal(source.task);
+      details = [`127.0.0.1:${source.port}  ${source.protocol}  ${literal(source.model)}`, "This server may forward the full image and task. Share only if trusted."];
+    } else if (stage === "approve") {
+      const args = plan.parse(evidence).arguments;
+      const [step] = args.actions;
+      if (step.appId !== before?.appId || step.windowId !== before.windowId) throw new Error();
+      requestId = args.requestId;
+      action = literal(step);
+      details = ["Perform exactly this action?", action];
+    } else {
+      const proof = z.object({ before: frame, after: frame, plan }).parse(evidence);
+      if (proof.plan.arguments.requestId !== requestId || literal(proof.plan.arguments.actions[0]) !== action
+        || proof.before.data !== before?.data || proof.after.appId !== before.appId || proof.after.windowId !== before.windowId) throw new Error();
+      before = proof.after;
+      details = ["Input sent. Confirm only if the result below matches the task.", action];
+    }
+    if (!before) throw new Error();
+    const { data, width, height, appId, windowId } = before;
+    checkPngFrame(data, width, height);
+    const heading = [`Orbit    ${index}/3    ${stage.toUpperCase()}    ${sessionId}`, `App ${literal(appId)}   Window ${literal(windowId)}`,
+      `Task ${task}`, ...details, `${stage === "verify" ? "After" : "Before"}   ${width} x ${height} px`];
+    const lines = heading.flatMap(line => line.match(new RegExp(`.{1,${columns - 2}}`, "g")) ?? []);
+    const room = rows - lines.length - 5;
+    if (room < 10) throw new Error();
+    const id = randomInt(1, 2147483647);
+    const cells = Math.min(columns - 2, Math.max(1, Math.floor(room * 2 * width / height)));
+    const imageRows = Math.max(1, Math.min(room, Math.round(cells * height / (2 * width))));
+    const chunks = [clear, "\u001b[1;36m", lines.shift()!, "\u001b[0m\r\n", lines.join("\r\n"), "\r\n"];
+    for (let i = 0; i < data.length; i += 4096) {
+      const prefix = i ? "" : `a=T,f=100,C=1,i=${id},c=${cells},r=${imageRows},`;
+      chunks.push(graphics(`${prefix}m=${+(i + 4096 < data.length)};${data.slice(i, i + 4096)}`));
+    }
+    const code = String(randomInt(1000, 10000));
+    return { screen: chunks.join(""), ack: graphics(`i=${id};OK`), cleanup: remove(id), requestId,
+      prompt: `\u001b[${rows - 2};1HIf image is clear, type ${code} to ${stage}. Any other key cancels.`, code,
+      reply: JSON.stringify({ stage, nonce, accept: true }) + "\n" };
+  };
+}
+
+export function decision(view: ReturnType<ReturnType<typeof reviewer>>, show: (text: string) => void) {
+  let remaining = view.ack;
+  let ready = false;
+  return (chunk: string) => {
+    if (!chunk || !remaining.startsWith(chunk)) throw new Error();
+    remaining = remaining.slice(chunk.length);
+    if (remaining) return false;
+    if (ready) return true;
+    ready = true;
+    remaining = view.code;
+    show(view.prompt);
+    return false;
+  };
+}
+
+async function main() {
+  const { stdin, stdout, env } = process;
+  const file = Bun.argv[2];
+  if (!file || !stdin.isTTY || !stdout.isTTY || env.TERM !== "xterm-kitty" || !env.KITTY_WINDOW_ID || env.TMUX) throw new Error();
+  const review = reviewer(z.string().uuid().parse(env.ORBIT_SESSION_ID));
+  const config = JSON.stringify(JSON.parse(await Bun.file(file).text())) + "\n";
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "review-local.ts")], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  let cleanup = "", verified = false;
+  const show = (text: string) => { stdout.write(text); };
+  const finish = () => {
+    stdin.pause();
+    stdin.setRawMode(false);
+    show(cleanup + "\u001b[?25h\u001b[?1049l");
+    if (child.exitCode === null) child.kill();
+  };
+  const stop = () => {
+    finish();
+    console.error("Review canceled. Check the application before retrying.");
+    process.exit(1);
+  };
+  for (const signal of ["SIGTERM", "SIGHUP", "SIGINT", "SIGWINCH"] as const) process.once(signal, stop);
+  stdin.once("end", stop);
+  const deadline = setTimeout(stop, 122000);
+  try {
+    stdin.setRawMode(true);
+    show("\u001b[?1049h\u001b[?25l" + clear + "Waiting for the isolated session...");
+    let accept: ((data: string) => boolean) | undefined;
+    let reply = "", requestId = "";
+    stdin.on("data", (chunk: Buffer) => {
+      try {
+        if (!accept) return stop();
+        if (!accept(chunk.toString("latin1"))) return;
+        accept = undefined;
+        show(cleanup + clear + "Waiting for Orbit... Press any key to cancel.");
+        cleanup = "";
+        child.stdin.write(reply);
+        void Promise.resolve(child.stdin.flush()).catch(stop);
+      } catch { stop(); }
+    });
+    child.stdin.write(config);
+    await child.stdin.flush();
+    let buffer = "", count = 0;
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      buffer += chunk;
+      if (!buffer.endsWith("\n")) continue;
+      if (accept || verified) throw new Error();
+      const message = JSON.parse(buffer);
+      buffer = "";
+      if (count === 3) {
+        if (message.stage !== "verified" || message.requestId !== requestId) throw new Error();
+        verified = true;
+        continue;
+      }
+      const view = review(message, stdout.columns, stdout.rows);
+      count++;
+      cleanup = view.cleanup;
+      reply = view.reply;
+      requestId = view.requestId;
+      accept = decision(view, show);
+      show(view.screen);
+    }
+    if (await child.exited !== 0 || !verified || buffer) throw new Error();
+  } finally { clearTimeout(deadline); finish(); }
+}
+
+if (import.meta.main) {
+  try { await main(); console.log("Outcome confirmed."); }
+  catch { console.error("Review incomplete. Check the application before retrying."); process.exitCode = 1; }
+}
