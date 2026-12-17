@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { decision, reviewer } from "../scripts/review-terminal";
+import { reviewSequence } from "../src/review-request";
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const sessionId = crypto.randomUUID(), nonce = crypto.randomUUID();
 const target = { appId: "a".repeat(32), windowId: "b".repeat(32) };
@@ -8,6 +9,16 @@ const share = { stage: "share", sessionId, nonce, evidence: { frame, port: 123, 
 const plan = { arguments: { requestId: crypto.randomUUID(), actions: [{ ...target, type: "text", text: "a\u001b]52;bad\u0007\u202e" }] } };
 const approve = { stage: "approve", sessionId, nonce, evidence: plan };
 const verify = { stage: "verify", sessionId, nonce, evidence: { plan, before: frame, after: frame } };
+
+test("reject ambiguous sequences and unexpected task previews", () => {
+  const config = { ...target, port: 123, model: "vision", tasks: ["select", "move"] };
+  expect(reviewSequence.parse(config).tasks).toEqual(config.tasks);
+  for (const tasks of [["one"], ["first", " "], Array(17).fill("move"), ["select", { port: 999 }]])
+    expect(reviewSequence.safeParse({ ...config, tasks }).success).toBe(false);
+  expect(reviewSequence.safeParse({ ...config, task: "unrelated" }).success).toBe(false);
+  const view = reviewer(sessionId, { number: 2, total: 2, task: "move" });
+  expect(() => view(share, 110, 36)).toThrow();
+});
 
 test("review requires a graphics acknowledgement then a fresh code at each stage", () => {
   const show = reviewer(sessionId);

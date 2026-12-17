@@ -1,5 +1,7 @@
 # Computer turns in a Bun host
 
+For 2 to 16 tasks on one target, run `bun scripts/review-terminal.ts --sequence /path/to/request.json`. Replace `"task":"..."` with `"tasks":["Select the first layer","Select the next layer"]`. The client validates the full list first, then sends only the current task. Check the task number and instructions on every preview. The next task is sent only after the preceding verification receipt. Esc at the next share prompt prevents that disclosure. The same 120 second limit covers all tasks.
+
 ## Check a local server before sharing a window
 
 Use a trusted server you already run. Set `ORBIT_CONVERSATION_ID` to the active thread and replace port 8080 with its actual port. These commands do not scan ports, open windows, contact the broker or download models. A server may load weights when asked to infer.
@@ -125,7 +127,7 @@ For each stage reply with `{"stage":"share","nonce":"<received nonce>","accept":
 
 ### Reuse the bridge for short sessions
 
-For a private host handling multiple actions, launch `bun scripts/review-local.ts --stream`. Include `"count":2` (1 to 16) alongside the normal first request fields. After the first matching `verified` receipt, send one new line such as `{"task":"Select the next layer"}`. Only the task can change. Repeat until the declared count is reached. Wait for each receipt before requesting another turn. The terminal client uses one-shot mode.
+For a private host handling multiple actions, launch `bun scripts/review-local.ts --stream`. Include `"count":2` (1 to 16) alongside the normal first request fields. After the first matching `verified` receipt, send one new line such as `{"task":"Select the next layer"}`. Only the task can change. Repeat until the declared count is reached. Wait for each receipt before requesting another turn. The terminal client uses one-shot mode unless explicitly launched with `--sequence`.
 
 The same session, target, model, endpoint and generation stay pinned. Every turn starts with a new observation and requires three new decisions. There is no batch approval. A refusal, expired conversation, observed generation change or invalid follow-up ends the stream. The original 120 second deadline covers the entire stream including idle time. Require every matching receipt and exit 0 for overall success. An incomplete stream does not roll back previous actions.
 

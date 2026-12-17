@@ -126,18 +126,22 @@ test("private pipe host binds disclosure, input and outcome to separate decision
       expect(events.filter(e => e === "model")).toHaveLength(suffix.length ? 2 : 1);
     }
     const file = join(root, "request.json");
-    await Bun.write(file, JSON.stringify({ ...target, port: model.port, model: "test", task: "private task" }));
-    for (id of ["terminal-ok", "terminal-cancel"]) {
+    for (id of ["terminal-ok", "terminal-cancel", "sequence-ok", "sequence-cancel"]) {
+      const sequence = id.startsWith("sequence");
+      const tasks = sequence ? { protocol: "ollama", tasks: ["private task", "next"] } : { task: "private task" };
+      await Bun.write(file, JSON.stringify({ ...target, port: model.port, model: "test", ...tasks }));
+      const headings: string[] = [];
       events.length = 0;
       let output = "";
       const prompts: string[] = [];
-      const proc = Bun.spawn([process.execPath, "scripts/review-terminal.ts", file], {
+      const proc = Bun.spawn([process.execPath, "scripts/review-terminal.ts", ...(sequence ? ["--sequence"] : []), file], {
         env: { HOME: root, PATH: process.env.PATH, TERM: "xterm-kitty", KITTY_WINDOW_ID: "1", ORBIT_USAGE_DIR: root,
           ORBIT_CONVERSATION_ID: "review", ORBIT_SESSION_ID: sessionId, ORBIT_SOCKET: socket, ORBIT_CLAIMS_DIR: store },
         terminal: { cols: 110, rows: 36, data(tty, data) {
           output += Buffer.from(data).toString();
           const image = /a=T,f=100,C=1,i=([0-9]+),/.exec(output);
           if (image && output.includes(png)) {
+            headings.push(output.includes('Task 2/2') && output.includes('Task "next"') ? "next" : "first");
             output = "";
             tty.write(String.fromCharCode(27) + "_Gi=" + image[1] + ";OK" + String.fromCharCode(27, 92));
           }
@@ -145,16 +149,21 @@ test("private pipe host binds disclosure, input and outcome to separate decision
           if (prompt) {
             prompts.push(prompt[2]!);
             output = "";
-            tty.write(id === "terminal-cancel" && prompt[2] === "approve" ? "q" : prompt[1]!);
+            const cancel = (id === "terminal-cancel" && prompts.length === 2) || (id === "sequence-cancel" && prompts.length === 4);
+            tty.write(cancel ? String.fromCharCode(27) : prompt[1]!);
           }
         } } });
       const timeout = setTimeout(() => proc.kill(), 3500);
       try {
         const status = await proc.exited;
-        const ok = id === "terminal-ok";
-        expect(prompts).toEqual(ok ? ["share", "approve", "verify"] : ["share", "approve"]);
+        const ok = id.endsWith("-ok");
+        const stages = ["share", "approve", "verify"];
+        expect(prompts).toEqual(sequence ? [...stages, ...(ok ? stages : ["share"])] : ok ? stages : stages.slice(0, 2));
+        expect(headings).toEqual(prompts.map((_, i) => i < 3 ? "first" : "next"));
         expect(status).toBe(ok ? 0 : 1);
-        expect(events.filter(e => e === "session.act")).toHaveLength(ok ? 1 : 0);
+        const actions = Number(sequence) + Number(ok);
+        expect(events.filter(e => e === "session.act")).toHaveLength(actions);
+        expect(events.filter(e => e === "model")).toHaveLength(sequence ? actions : 1);
       } finally { clearTimeout(timeout); proc.terminal?.close(); }
     }
     id = "second";

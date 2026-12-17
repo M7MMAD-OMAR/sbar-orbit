@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { randomInt } from "node:crypto";
 import { z } from "zod";
+import { reviewRequest, reviewSequence } from "../src/review-request";
 import { checkPngFrame } from "../src/png-frame";
 
 const target = { appId: z.string(), windowId: z.string() };
@@ -15,7 +16,7 @@ function literal(value: unknown) {
   return JSON.stringify(value).replace(/[^ -~]/g, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
-export function reviewer(sessionId: string) {
+export function reviewer(sessionId: string, current?: { number: number; total: number; task: string }) {
   let index = 0;
   let before: z.output<typeof frame> | undefined;
   let action = "", requestId = "", task = "";
@@ -26,6 +27,7 @@ export function reviewer(sessionId: string) {
     let details: string[];
     if (stage === "share") {
       const source = z.object({ frame, task: z.string(), model: z.string(), protocol: z.enum(["ollama", "openai"]), port: z.number().int() }).parse(evidence);
+      if (current && source.task !== current.task) throw new Error();
       before = source.frame;
       task = literal(source.task);
       details = [`127.0.0.1:${source.port}  ${source.protocol}  ${literal(source.model)}`, "This server may forward the full image and task. Share only if trusted."];
@@ -46,7 +48,8 @@ export function reviewer(sessionId: string) {
     if (!before) throw new Error();
     const { data, width, height, appId, windowId } = before;
     checkPngFrame(data, width, height);
-    const heading = [`Orbit    ${index}/3    ${stage.toUpperCase()}    ${sessionId}`, `App ${literal(appId)}   Window ${literal(windowId)}`,
+    const progress = current && current.total > 1 ? `Task ${current.number}/${current.total}    ` : "";
+    const heading = [`Orbit    ${progress}${index}/3    ${stage.toUpperCase()}    ${sessionId}`, `App ${literal(appId)}   Window ${literal(windowId)}`,
       `Task ${task}`, ...details, `${stage === "verify" ? "After" : "Before"}   ${width} x ${height} px`];
     const lines = heading.flatMap(line => line.match(new RegExp(`.{1,${columns - 2}}`, "g")) ?? []);
     const room = rows - lines.length - 5;
@@ -83,11 +86,20 @@ export function decision(view: ReturnType<ReturnType<typeof reviewer>>, show: (t
 
 async function main() {
   const { stdin, stdout, env } = process;
-  const file = Bun.argv[2];
-  if (!file || !stdin.isTTY || !stdout.isTTY || env.TERM !== "xterm-kitty" || !env.KITTY_WINDOW_ID || env.TMUX) throw new Error();
-  const review = reviewer(z.string().uuid().parse(env.ORBIT_SESSION_ID));
-  const config = JSON.stringify(JSON.parse(await Bun.file(file).text())) + "\n";
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "review-local.ts")], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  const sequence = Bun.argv[2] === "--sequence";
+  const file = Bun.argv[sequence ? 3 : 2];
+  if (!file || Bun.argv.length !== (sequence ? 4 : 3) || !stdin.isTTY || !stdout.isTTY
+    || env.TERM !== "xterm-kitty" || !env.KITTY_WINDOW_ID || env.TMUX) throw new Error();
+  const sessionId = z.string().uuid().parse(env.ORBIT_SESSION_ID);
+  const raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await Bun.file(file).arrayBuffer()));
+  const request = sequence ? reviewSequence.parse(raw) : reviewRequest.parse(raw);
+  const { tasks, ...settings } = "tasks" in request ? request : { ...request, tasks: [request.task] };
+  const lines = tasks.map((task, i) => JSON.stringify(i ? { task } : { ...settings, task, count: sequence ? tasks.length : undefined }) + "\n");
+  let completed = 0;
+  const startReview = () => reviewer(sessionId, { number: completed + 1, total: tasks.length, task: tasks[completed]! });
+  let review = startReview();
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "review-local.ts"), ...(sequence ? ["--stream"] : [])],
+    { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   let cleanup = "", verified = false;
   const show = (text: string) => { stdout.write(text); };
   const finish = () => {
@@ -98,7 +110,7 @@ async function main() {
   };
   const stop = () => {
     finish();
-    console.error("Review canceled. Check the application before retrying.");
+    console.error(`Review canceled. ${completed}/${tasks.length} confirmed. Check the application before retrying.`);
     process.exit(1);
   };
   for (const signal of ["SIGTERM", "SIGHUP", "SIGINT", "SIGWINCH"] as const) process.once(signal, stop);
@@ -120,7 +132,7 @@ async function main() {
         void Promise.resolve(child.stdin.flush()).catch(stop);
       } catch { stop(); }
     });
-    child.stdin.write(config);
+    child.stdin.write(lines[0]!);
     await child.stdin.flush();
     let buffer = "", count = 0;
     for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
@@ -131,7 +143,15 @@ async function main() {
       buffer = "";
       if (count === 3) {
         if (message.stage !== "verified" || message.requestId !== requestId) throw new Error();
-        verified = true;
+        completed++;
+        verified = completed === tasks.length;
+        if (!verified) {
+          review = startReview();
+          count = 0;
+          requestId = "";
+          child.stdin.write(lines[completed]!);
+          await child.stdin.flush();
+        }
         continue;
       }
       const view = review(message, stdout.columns, stdout.rows);
