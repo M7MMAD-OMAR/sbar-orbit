@@ -26,21 +26,31 @@ test("private pipe host binds disclosure, input and outcome to separate decision
       receipts: [{ index: 0, type: "move", status: "ok" }] } : { ...capture, guidanceGeneration: generation, inputRevision,
         observation: { mode: "passive-v1", cursorRefresh: "omitted" } } });
   } });
-  let id = "first";
+  let id = "first", original: string | undefined;
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const text = await req.text();
     events.push(text.includes(png) && !text.includes(sessionId) ? "model" : "invalid");
+    if (new URL(req.url).pathname === "/api/chat") {
+      const { format, messages, stream } = JSON.parse(text);
+      const turn = format.properties.turn.enum[0];
+      if (stream !== false || !messages[0].content.includes(turn) || messages[1].images[0] !== png) throw new Error();
+      const move = { type: "move", x: 0, y: 0 };
+      const content = JSON.stringify({ turn: id === "repeat" ? original : id === "missing" ? undefined : turn,
+        actions: id === "two" ? [move, move] : id === "unsure" ? [] : [move] });
+      original ??= turn;
+      return Response.json({ model: "test", done: true, done_reason: "stop", message: { role: "assistant", content } });
+    }
     return Response.json({ object: "chat.completion", model: "test", id, choices: [{ index: 0, finish_reason: "stop",
       message: { role: "assistant", content: JSON.stringify({ actions: [{ type: "move", x: 0, y: 0 }] }) } }] });
   } });
-  async function run(mode: string) {
+  async function run(mode: string, protocol?: "ollama") {
     events.length = 0;
     const proc = Bun.spawn([process.execPath, "scripts/review-local.ts"], { stdin: "pipe", stdout: "pipe", stderr: "pipe",
       env: { HOME: root, PATH: process.env.PATH, ORBIT_USAGE_DIR: root, ORBIT_CONVERSATION_ID: "review",
         ORBIT_SESSION_ID: sessionId, ORBIT_SOCKET: socket, ORBIT_CLAIMS_DIR: store } });
     const send = async (value: unknown) => { proc.stdin.write(JSON.stringify(value) + "\n"); await proc.stdin.flush(); };
     try {
-      await send({ ...target, port: model.port, model: "test", task: "private task" });
+      await send({ ...target, protocol, port: model.port, model: "test", task: "private task" });
       let pending = "", previous = "";
       let approvedId: string | undefined;
       const stages: string[] = [];
@@ -51,7 +61,7 @@ test("private pipe host binds disclosure, input and outcome to separate decision
         pending = "";
         stages.push(stage);
         if (stage === "verified") { expect(requestId).toBe(approvedId); continue; }
-        if (stage === "share") expect(evidence.frame.data).toBe(png);
+        if (stage === "share") { expect(evidence.frame.data).toBe(png); expect(evidence.protocol).toBe(protocol ?? "openai"); }
         if (stage === "approve") {
           approvedId = evidence.arguments.requestId;
           expect(approvedId).toBeString();
@@ -80,6 +90,16 @@ test("private pipe host binds disclosure, input and outcome to separate decision
     expect(await run("ok")).toEqual(["share", "approve", "verify", "verified"]);
     expect(events).toEqual(["session.observe", "model", "session.observe", "session.act"]);
     expect(await run("replay")).toEqual(["share"]);
+    expect(events).toEqual(["session.observe", "model"]);
+    id = "native";
+    expect(await run("ok", "ollama")).toEqual(["share", "approve", "verify", "verified"]);
+    expect(events).toEqual(["session.observe", "model", "session.observe", "session.act"]);
+    for (id of ["repeat", "missing", "two", "unsure"]) {
+      expect(await run("invalid", "ollama")).toEqual(["share"]);
+      expect(events).toEqual(["session.observe", "model"]);
+    }
+    id = "fresh";
+    expect(await run("approve", "ollama")).toEqual(["share", "approve"]);
     expect(events).toEqual(["session.observe", "model"]);
     id = "second";
     expect(await run("verify")).toEqual(["share", "approve", "verify"]);

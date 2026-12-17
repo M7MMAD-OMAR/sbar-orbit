@@ -7,12 +7,12 @@ import { z } from "zod";
 import { configureCaller, isCanonicalConversationId } from "../src/caller";
 import { writeCliOutput } from "../src/cli-output";
 import { ConversationUsage } from "../src/conversation-usage";
-import { localVisionTurn } from "../src/local-vision";
+import { localProtocol, localVisionTurn } from "../src/local-vision";
 import { nativeId } from "../src/mcp-contract";
 import { stateDirectory } from "../src/service";
 import { validSessionBinding } from "../src/session-mcp";
 
-const input = z.object({ appId: nativeId, windowId: nativeId, port: z.number().int().min(1).max(65535),
+const input = z.object({ protocol: localProtocol, appId: nativeId, windowId: nativeId, port: z.number().int().min(1).max(65535),
   model: z.string().trim().min(1).max(256), task: z.string().trim().min(1).max(8192) }).strict();
 
 async function* documents() {

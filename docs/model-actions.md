@@ -27,7 +27,7 @@ Choose 2 to 6 distinct IDs using the same syntax as `list`. Orbit checks only th
 
 For `vision list|check|compare` and both `guide` modes, Orbit rechecks conversation usage roughly every 50 ms during active requests. Observed off or unreadable state aborts the pending local HTTP request, suppresses its result and prevents subsequent requests. This does not retract sent data, guarantee the server stops computing, or interrupt an idle stdin read. A brief off/on between checks can go unnoticed. Session pause and stop are separate from conversation usage.
 
-## Native Ollama (guidance only)
+## Native Ollama
 
 Set `protocol` to `ollama` in `vision list`, `vision check`, `vision compare`, `guide --share-window` or the first `guide --share-stream` document. Omitting it or choosing `openai` keeps the OpenAI-compatible paths above. The protocol stays fixed throughout a stream. Orbit never probes a second route on failure.
 
@@ -36,7 +36,7 @@ printf '%s\n' '{"protocol":"ollama","port":11434}' | bin/sbar-orbit vision list 
 printf '%s\n' '{"protocol":"ollama","port":11434,"model":"your-model:tag"}' | bin/sbar-orbit vision check -
 ```
 
-Use the exact name from `GET /api/tags`. Native `POST /api/chat` sends raw base64 PNG in `images`, with `stream:false`, JSON format and temperature 0. It requires the matching model, `done:true`, `done_reason:"stop"` and one valid assistant point. No action mode: native responses lack the completion ID used for durable replay checks. A local Ollama server can forward data to cloud models. Verify the server and use local weights before sharing private images.
+Use the exact name from `GET /api/tags`. Native `POST /api/chat` sends raw base64 PNG in `images`, with `stream:false`, JSON format and temperature 0. It requires the matching model, `done:true`, `done_reason:"stop"` and a valid assistant response. Guidance accepts only a point. For input use the verified review bridge below. A local Ollama server can forward data to cloud models. Verify the server and use local weights before sharing private images.
 
 ## Repeated points without relaunching the CLI
 
@@ -103,9 +103,13 @@ Write one UTF-8 JSON line (LF, at most 65536 bytes per input document):
 {"appId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","windowId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","port":8080,"model":"your-local-vision-model","task":"Select the Layers tab"}
 ```
 
+For native Ollama add `"protocol":"ollama"`, set `port` to the actual listener (normally `11434`) and specify the exact model tag. Use a vision model and server with JSON schema support. Without `protocol` the bridge uses OpenAI-compatible Chat Completions.
+
+Ollama has no completion ID. For each verified input request Orbit sends a fresh public `turn` challenge in the schema and prompt. The assistant must echo it with one action, or an empty array to abstain. Orbit rejects stale or missing challenges and records the challenge in the durable claim store before approval. This rejects a replayed reply, not a server that rewrites it with a new challenge. The challenge is not a user approval. The library requires `verify` for native Ollama input.
+
 Read complete JSON lines from stdout. Each challenge contains `stage`, `sessionId`, `nonce` and `evidence`. Handle them in order:
 
-1. `share`: show the local endpoint, task and original window frame. Confirm the listener is trusted before sending that PNG and task to loopback Chat Completions. A local listener can forward data elsewhere.
+1. `share`: show the local endpoint, task and original window frame. Confirm the listener is trusted before sending that PNG and task to the selected loopback endpoint. A local listener can forward data elsewhere.
 2. `approve`: show the exact plan on the original frame, including coordinates or all proposed text. Treat every model string as untrusted data. Approval permits one action after a matching recheck.
 3. `verify`: compare `before`, `after` and `plan` against the intended outcome. Return true only if independently confirmed. Input may already have happened.
 
