@@ -126,7 +126,8 @@ test("private pipe host binds disclosure, input and outcome to separate decision
       expect(events.filter(e => e === "model")).toHaveLength(suffix.length ? 2 : 1);
     }
     const file = join(root, "request.json");
-    for (id of ["terminal-ok", "terminal-cancel", "sequence-ok", "sequence-cancel"]) {
+    for (id of ["escape-before-ack", "terminal-ok", "terminal-cancel", "sequence-ok", "sequence-cancel"]) {
+      let escapeAt = 0;
       const sequence = id.startsWith("sequence");
       const tasks = sequence ? { protocol: "ollama", tasks: ["private task", "next"] } : { task: "private task" };
       await Bun.write(file, JSON.stringify({ ...target, port: model.port, model: "test", ...tasks }));
@@ -143,7 +144,16 @@ test("private pipe host binds disclosure, input and outcome to separate decision
           if (image && output.includes(png)) {
             headings.push(output.includes('Task 2/2') && output.includes('Task "next"') ? "next" : "first");
             output = "";
-            tty.write(String.fromCharCode(27) + "_Gi=" + image[1] + ";OK" + String.fromCharCode(27, 92));
+            if (id === "escape-before-ack") {
+              escapeAt = performance.now();
+              tty.write(String.fromCharCode(27));
+              return;
+            }
+            const ack = String.fromCharCode(27) + "_Gi=" + image[1] + ";OK" + String.fromCharCode(27, 92);
+            if (id === "terminal-ok") {
+              tty.write(ack.slice(0, 1));
+              setTimeout(() => tty.write(ack.slice(1)), 5);
+            } else tty.write(ack);
           }
           const prompt = /type ([0-9]{4}) to (share|approve|verify)/.exec(output);
           if (prompt) {
@@ -156,6 +166,14 @@ test("private pipe host binds disclosure, input and outcome to separate decision
       const timeout = setTimeout(() => proc.kill(), 3500);
       try {
         const status = await proc.exited;
+        if (id === "escape-before-ack") {
+          expect(headings).toEqual(["first"]);
+          expect(prompts).toEqual([]);
+          expect(events).toEqual(["session.observe"]);
+          expect(status).toBe(1);
+          expect(performance.now() - escapeAt).toBeLessThan(1000);
+          continue;
+        }
         const ok = id.endsWith("-ok");
         const stages = ["share", "approve", "verify"];
         expect(prompts).toEqual(sequence ? [...stages, ...(ok ? stages : ["share"])] : ok ? stages : stages.slice(0, 2));

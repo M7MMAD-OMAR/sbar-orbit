@@ -102,7 +102,9 @@ async function main() {
     { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   let cleanup = "", verified = false;
   const show = (text: string) => { stdout.write(text); };
+  let partialAck: ReturnType<typeof setTimeout> | undefined;
   const finish = () => {
+    clearTimeout(partialAck);
     stdin.pause();
     stdin.setRawMode(false);
     show(cleanup + "\u001b[?25h\u001b[?1049l");
@@ -159,7 +161,16 @@ async function main() {
       cleanup = view.cleanup;
       reply = view.reply;
       requestId = view.requestId;
-      accept = decision(view, show);
+      // Kitty replies begin with Esc. Bound the ambiguity of a lone key or truncated reply,
+      // without imposing an inter-key deadline on the human confirmation code.
+      let waiting = true;
+      const parse = decision(view, prompt => { waiting = false; show(prompt); });
+      accept = data => {
+        clearTimeout(partialAck);
+        const confirmed = parse(data);
+        if (waiting) partialAck = setTimeout(stop, 75);
+        return confirmed;
+      };
       show(view.screen);
     }
     if (await child.exited !== 0 || !verified || buffer) throw new Error();

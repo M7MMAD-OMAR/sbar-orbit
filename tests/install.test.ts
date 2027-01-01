@@ -36,11 +36,14 @@ async function sandbox() {
 
 const missing = (path: string) => stat(path).then(() => false, () => true);
 
+const failedSteps = (report: Awaited<ReturnType<typeof runInstall>>) =>
+  report.steps.filter(step => step.state === "failed").map(step => `${step.id}: ${step.detail}`).join("; ");
+
 test("a dry run reports every step and changes nothing", async () => {
   const box = await sandbox();
   try {
     const report = await runInstall({ prefix: box.prefix, dryRun: true, install: refuse });
-    expect(report.installed).toBe(true);
+    expect(report.installed, failedSteps(report)).toBe(true);
     expect(report.dryRun).toBe(true);
     expect(report.steps.map(step => step.id)).toEqual(stepTitles.map(step => step.id));
     // The first step only reads, so it runs for real even here. Everything that writes is skipped.
@@ -55,7 +58,7 @@ test("an install without a service links the command and writes connector config
   const box = await sandbox();
   try {
     const report = await runInstall({ prefix: box.prefix, service: false, install: refuse });
-    expect(report.installed).toBe(true);
+    expect(report.installed, failedSteps(report)).toBe(true);
     const link = join(box.prefix, "bin", commandName());
     expect(report.launcher).toBe(link);
     // On Linux the installed command IS the launcher, reached through a symlink, so its own text is
@@ -204,7 +207,7 @@ test("an install that installs no service reports verify as skipped, not failed"
     expect(service?.state).toBe("skipped");
     // The one that matters: a skipped service cannot produce a failed verification.
     expect(verify?.state).toBe("skipped");
-    expect(report.installed).toBe(true);
+    expect(report.installed, failedSteps(report)).toBe(true);
     // And no remedy sends a person to a journal for a broker that was never installed.
     expect(report.remedies.map(remedy => remedy.id)).not.toContain("broker-silent");
   } finally { await box.restore(); }

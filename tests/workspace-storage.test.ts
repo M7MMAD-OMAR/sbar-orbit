@@ -6,7 +6,9 @@ import { createWorkspaceDirectory } from "../src/workspace-storage";
 import { fixtureRoot, needsSymlink } from "./platform-support";
 
 const fixturePrefix = "orbit-workspace-storage-test-";
-const diskBase = resolve(import.meta.dir, "../output");
+// Isolated checkouts may live on tmpfs. Keep the real filesystem assertion below,
+// but allow the runner to supply its own disk-backed disposable fixture base.
+const diskBase = process.env.ORBIT_TEST_DISK_BASE || resolve(import.meta.dir, "../output");
 const ramTypes = [0x01021994, 0x858458f6];
 
 async function ownedFixture(base = diskBase) {
