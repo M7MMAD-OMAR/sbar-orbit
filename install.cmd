@@ -37,6 +37,11 @@ exit /b %orbit_status%
 :no_bun
 rem To stderr, and exit 1, so an agent reading the contract sees this the way it sees any other
 rem failure rather than parsing a success stream that happens to contain a complaint.
+rem Keep the batch file ASCII. PowerShell renders the Arabic text using the console encoding.
+for %%A in (%*) do if /i "%%~A"=="--json" goto :no_bun_english
+powershell -NoProfile -NonInteractive -Command "if ($env:ORBIT_LANG -ceq 'en' -or ($env:ORBIT_LANG -cne 'ar' -and [Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -ne 'ar')) { exit 2 }; [Console]::Error.Write([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('2YrYrdiq2KfYrCDYo9mI2LHYqNiqINil2YTZiSBCdW7YjCDZiNmE2YUg2YrYudir2LEg2LnZhNmK2Ycg2KfZhNmF2KvYqNiqINi52YTZiSDZh9iw2Kcg2KfZhNis2YfYp9iyLg0K2KjYudivINiq2KvYqNmK2KrZhyDYp9mB2KrYrSDYt9ix2YHZitipINis2K/Zitiv2Kkg2YjYtNi62YQgaW5zdGFsbC5jbWQg2YXYrNiv2K/Ypy4NCg==')))"
+if not errorlevel 1 exit /b 1
+:no_bun_english
 echo Orbit runs on Bun, and this machine does not have it yet.>&2
 echo.>&2
 echo   powershell -c "irm bun.sh/install.ps1 ^| iex">&2

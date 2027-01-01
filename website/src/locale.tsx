@@ -106,7 +106,7 @@ export const arabic: Record<string, string> = {
   "Open your original native applications.": "افتح تطبيقات نظامك الأصلية.",
   "Choose the workspace and window size. See the actual support limits.": "اختر مساحة العمل وحجم النافذة، واطلع على حدود الدعم الفعلية.",
   "View on GitHub": "المشروع على GitHub",
-  "No telemetry": "بلا تتبع للاستخدام",
+  "Local application control": "تحكم محلي في التطبيقات",
   "Workspace 1: your work.": "مساحة العمل 1: عملك.",
   "Workspace 2: requested native windows.": "مساحة العمل 2: نوافذ التطبيقات المطلوبة.",
   "THE PROBLEM": "المشكلة",
