@@ -81,7 +81,13 @@ static auto g_pSeatManagerStorage = std::make_unique<CSeatManager>();
 static CSeatManager* const g_pSeatManagerRaw = nullptr;
 #define g_pSeatManager g_pSeatManagerStorage
 struct Monitor {};
-struct Window { std::weak_ptr<Monitor> m_monitor; };
+struct Window {
+    std::weak_ptr<Monitor> m_monitor;
+    bool isMapped=true;uint64_t stable=1;SP<CWLSurfaceResource> surface;
+    bool mapped(){return isMapped;}auto resource(){return surface;}
+    struct Meta{uint64_t stable;uint64_t stableID(){return stable;}};
+    Meta metadata(){return {stable};}
+};
 struct Renderer { void damageMonitor(SP<Monitor>) { ++damages; } };
 static auto g_pHyprRendererStorage = std::make_unique<Renderer>();
 #define g_pHyprRenderer g_pHyprRendererStorage
@@ -90,7 +96,7 @@ struct SApplicationLease {
     wl_client* client = nullptr;
     bool paused = false;
     std::chrono::steady_clock::time_point ownerInputUntil{};
-    std::map<uint64_t, SLeasedWindow> windows;
+    std::map<uint64_t, SLeasedWindow> windows, relatedWindows;
 };
 static std::map<std::string, std::unique_ptr<SApplicationLease>> applicationLeases;
 static std::map<CWLKeyboardResource*, WP<CWLKeyboardResource>> agentKeyboards;
@@ -104,7 +110,11 @@ static SApplicationLease* applicationLeaseForClient(wl_client* client) {
     for (auto& [id, lease] : applicationLeases) if (lease->client == client) return lease.get();
     return nullptr;
 }
-static void cancelKeyboardClient(wl_client*) { ++cancels; }
+static int openingInputCalls = 0;
+static SP<CWLSurfaceResource> lastOpeningSurface;
+static void releaseOpeningOwnerInput(wl_client*, SP<CWLSurfaceResource> surface) { ++openingInputCalls; lastOpeningSurface=surface; }
+static wl_client* lastCancelledClient=nullptr;
+static void cancelKeyboardClient(wl_client* client) { ++cancels; lastCancelledClient=client; }
 static constexpr auto ownerIdleResume = std::chrono::milliseconds{2000};
 struct CFunctionHook { void* m_original; };
 static int upstreamKeys = 0, upstreamButtons = 0, upstreamAxes = 0, upstreamFocus = 0;
@@ -144,7 +154,7 @@ struct World {
         lease = value.get();
         applicationLeases.emplace("lease", std::move(value));
         keymaps = keyLeaves = keyEnters = pointerLeaves = pointerEnters = frames = damages = cancels = 0;
-        upstreamKeys = upstreamButtons = upstreamAxes = upstreamFocus = 0;
+        upstreamKeys = upstreamButtons = upstreamAxes = upstreamFocus = openingInputCalls = 0;
     }
     void focusOwner(SP<CWLSurfaceResource> surface, SP<CWLSeatResource> seat) {
         g_pSeatManager->m_state.keyboardFocus = surface; g_pSeatManager->m_state.pointerFocus = surface;
@@ -161,7 +171,7 @@ int main() {
         beforeKeyboardFocus(g_pSeatManager.get(), surface);
         CHECK(upstreamFocus == 1);
         CHECK(applicationLeases.size() == 1 && !w.lease->paused && !ownerInputActive(*w.lease));
-        CHECK(damages == 0 && cancels == 0);
+        CHECK(damages == 0 && cancels == 0 && openingInputCalls == 0);
     }
     {   // Entering focus retires an enrolled agent keymap before the seat's enter.
         World w;
@@ -178,6 +188,7 @@ int main() {
         w.keyboard->m_currentSurface = w.leasedSurface;
         agentKeyboards[w.keyboard.get()] = w.keyboard;
         ownerKeyboardKey(g_pSeatManager.get(), 1, 30, WL_KEYBOARD_KEY_STATE_PRESSED);
+        CHECK(openingInputCalls == 1 && lastOpeningSurface == w.leasedSurface);
         CHECK(upstreamKeys == 1 && ownerInputActive(*w.lease) && !w.lease->paused);
         CHECK(keymaps == 1 && agentKeyboards.empty() && cancels == 1);
         CHECK(applicationLeases.size() == 1);
@@ -191,6 +202,7 @@ int main() {
         const int first = damages;
         w.lease->ownerInputUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds{50};
         ownerPointerAxis(g_pSeatManager.get(), 1, WL_POINTER_AXIS_VERTICAL_SCROLL, 1.0, 0, 120, WL_POINTER_AXIS_SOURCE_WHEEL, WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
+        CHECK(openingInputCalls == 2 && lastOpeningSurface == w.leasedSurface);
         CHECK(upstreamAxes == 1 && ownerInputActive(*w.lease) && damages == first);
     }
     {   // A pointer the agent left on the client's surface is put back on the owner's position
@@ -276,6 +288,40 @@ int main() {
         pointerHolds[w.pointer.get()];
         ownerKeyboardKey(g_pSeatManager.get(), 1, 30, WL_KEYBOARD_KEY_STATE_PRESSED);
         CHECK(buttonReleases == 0 && scrollPointers.contains(w.pointer.get()));
+    }
+    {   // Pending launches have no application lease yet: all physical event classes still revoke.
+        World w;
+        w.focusOwner(w.otherSurface, w.otherSeat);
+        ownerKeyboardKey(g_pSeatManager.get(), 1, 30, WL_KEYBOARD_KEY_STATE_PRESSED);
+        ownerPointerButton(g_pSeatManager.get(), 1, 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
+        ownerPointerAxis(g_pSeatManager.get(), 1, WL_POINTER_AXIS_VERTICAL_SCROLL, 1.0, 0, 120, WL_POINTER_AXIS_SOURCE_WHEEL, WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
+        CHECK(lastOpeningSurface == w.otherSurface);
+        CHECK(openingInputCalls == 3 && upstreamKeys == 1 && upstreamButtons == 1 && upstreamAxes == 1);
+        CHECK(!ownerInputActive(*w.lease));
+    }
+    {   // Physical input to an exact retained foreign dialog pauses the owning application only.
+        World w;
+        auto dialog=std::make_shared<Window>();dialog->stable=17;dialog->surface=w.otherSurface;
+        w.lease->relatedWindows[17].window=dialog;
+        auto siblingSurface=std::make_shared<CWLSurfaceResource>(CWLSurfaceResource{&w.other});
+        w.focusOwner(siblingSurface,w.otherSeat);
+        ownerKeyboardKey(g_pSeatManager.get(),1,30,WL_KEYBOARD_KEY_STATE_PRESSED);
+        CHECK(!ownerInputActive(*w.lease) && cancels==0);
+        w.focusOwner(w.otherSurface,w.otherSeat);
+        dialog->isMapped=false;ownerKeyboardKey(g_pSeatManager.get(),1,30,WL_KEYBOARD_KEY_STATE_PRESSED);
+        CHECK(!ownerInputActive(*w.lease) && cancels==0);
+        dialog->isMapped=true;dialog->stable=18;ownerKeyboardKey(g_pSeatManager.get(),1,30,WL_KEYBOARD_KEY_STATE_PRESSED);
+        CHECK(!ownerInputActive(*w.lease) && cancels==0);
+        dialog->stable=17;
+        ownerKeyboardKey(g_pSeatManager.get(),1,30,WL_KEYBOARD_KEY_STATE_PRESSED);
+        CHECK(ownerInputActive(*w.lease) && cancels==1 && lastCancelledClient==&w.leased);
+        w.lease->ownerInputUntil={};
+        ownerPointerButton(g_pSeatManager.get(),1,0x110,WL_POINTER_BUTTON_STATE_PRESSED);
+        CHECK(ownerInputActive(*w.lease) && cancels==2 && lastCancelledClient==&w.leased);
+        w.lease->ownerInputUntil={};
+        ownerPointerAxis(g_pSeatManager.get(),1,WL_POINTER_AXIS_VERTICAL_SCROLL,1.0,0,120,WL_POINTER_AXIS_SOURCE_WHEEL,WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
+        CHECK(ownerInputActive(*w.lease) && cancels==3 && lastCancelledClient==&w.leased);
+        CHECK(applicationLeases.size()==1 && !applicationLeaseForClient(&w.other));
     }
     return failed ? 1 : 0;
 }

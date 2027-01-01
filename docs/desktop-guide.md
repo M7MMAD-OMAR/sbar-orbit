@@ -16,14 +16,9 @@ focus. The live report does not establish continuous focus preservation. The win
 keeps its normal owner configuration and stays open.
 
 
-Opening requests silent placement, no initial focus and disabled focus-on-activation.
-An existing activation server can activate its application before request
-attribution. Orbit does not dispatch owner refocus or warp the physical pointer
-back. If a new exact candidate already has owner focus, it returns `opened:false`
-with `candidateReason:owner-input`, without post-map placement. Inspect that
-candidate without taking owner input. A focus race after earlier placement
-returns opening uncertainty rather than claiming no placement happened. These
-checks do not prove that arbitrary applications never activate themselves.
+Orbit checks the initial placement receipt against the actual window. If opening
+returns a candidate for inspection, review it where it mapped before retrying or
+requesting handoff. See the [desktop opening contract](desktop-only.md).
 
 The panel reports native state. There is no substitute desktop viewer, browser
 viewer, private session or profile copy. Opening an app does not establish input

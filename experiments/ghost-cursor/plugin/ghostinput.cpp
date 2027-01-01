@@ -59,6 +59,9 @@
 #include <hyprland/src/render/pass/TexPassElement.hpp>
 #include <hyprland/src/render/Texture.hpp>
 #include <hyprland/src/render/ElementRenderer.hpp>
+#define private public
+#include <hyprland/src/managers/screenshare/ScreenshareManager.hpp>
+#undef private
 #include <cairo/cairo.h>
 #include <functional>
 #include <array>
@@ -975,20 +978,226 @@ static bool clientHasDataControlDevice(const Protocol& protocol, wl_client* clie
     return found;
 }
 
-// A launch token is passed through the original executable's normal startup
-// environment. Observing its activation request binds a forwarded window to
-// this request, rather than guessing from a shared service PID.
+// BEGIN opening-launch
+// A fresh launch is admitted before exec and bound to its exact systemd scope.
+// Never infer ownership from an executable name, shared PID, or activation token.
+namespace opening_launch {
+struct Process { unsigned long long start = 0; std::string group; };
+struct Group { dev_t device{}; ino_t inode{}; timespec changed{}; };
+struct Plan {
+    int workspace = 0, width = 0, height = 0;
+    long pid = 0;
+    unsigned long long start = 0;
+    std::string group;
+    Group identity{};
+    bool bound = false;
+};
+inline bool decimal(const std::string& text, unsigned long long limit, unsigned long long& value) {
+    if (text.empty() || text.size() > 20 || text.front() == '0') return false;
+    value = 0;
+    for (const auto c : text) {
+        if (c < '0' || c > '9' || value > (limit - (c - '0')) / 10) return false;
+        value = value * 10 + (c - '0');
+    }
+    return value > 0 && value <= limit;
+}
+inline std::optional<std::string> read(const std::string& path, size_t limit) {
+    std::ifstream stream(path);
+    if (!stream) return std::nullopt;
+    std::string value(limit + 1, '\0');
+    stream.read(value.data(), value.size());
+    const auto count = stream.gcount();
+    if (count < 0 || static_cast<size_t>(count) > limit || stream.bad()) return std::nullopt;
+    value.resize(count);
+    return value;
+}
+inline std::optional<Process> process(long pid, const std::string& proc = "/proc") {
+    if (pid <= 0 || pid > 2147483647) return std::nullopt;
+    const auto directory = proc + "/" + std::to_string(pid);
+    struct stat info{};
+    if (::stat(directory.c_str(), &info) != 0 || info.st_uid != ::getuid()) return std::nullopt;
+    const auto stat = read(directory + "/stat", 16384), group = read(directory + "/cgroup", 16384);
+    if (!stat || !group) return std::nullopt;
+    const auto close = stat->rfind(')');
+    if (close == std::string::npos) return std::nullopt;
+    std::istringstream fields(stat->substr(close + 1));
+    std::string field; Process result;
+    for (int index = 3; index <= 22; ++index) {
+        if (!(fields >> field) || (index == 3 && (field == "Z" || field == "X"))) return std::nullopt;
+        if (index == 22 && !decimal(field, ~0ULL, result.start)) return std::nullopt;
+    }
+    std::istringstream lines(*group);
+    while (std::getline(lines, field)) if (field.starts_with("0::")) {
+        if (!result.group.empty()) return std::nullopt;
+        result.group = field.substr(3);
+    }
+    if (result.group.empty()) return std::nullopt;
+    return result;
+}
+inline std::optional<Group> groupIdentity(const std::string& group, const std::string& root = "/sys/fs/cgroup") {
+    struct stat info{};
+    if (group.empty() || group.front() != '/' || group.find("..") != std::string::npos ||
+        ::lstat((root + group).c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) return std::nullopt;
+    return Group{info.st_dev, info.st_ino, info.st_ctim};
+}
+inline bool sameGroup(const Group& a, const Group& b) {
+    return a.device == b.device && a.inode == b.inode &&
+        a.changed.tv_sec == b.changed.tv_sec && a.changed.tv_nsec == b.changed.tv_nsec;
+}
+inline bool prepare(Plan& plan, const std::string& workspace, const std::string& width, const std::string& height) {
+    unsigned long long w = 0, x = 0, y = 0;
+    if (plan.workspace || !decimal(workspace, 2147483647, w) || !decimal(width, 3840, x) ||
+        !decimal(height, 2160, y) || x < 320 || y < 240) return false;
+    plan.workspace = w; plan.width = x; plan.height = y;
+    return true;
+}
+inline bool bind(Plan& plan, const std::string& token, const std::string& pidText, const std::string& startText,
+                 const std::string& scope, const std::string& proc = "/proc", const std::string& groups = "/sys/fs/cgroup") {
+    unsigned long long pid = 0, start = 0;
+    if (!plan.workspace || plan.bound || scope != "orbit-open-" + token + ".scope" ||
+        !decimal(pidText, 2147483647, pid) || !decimal(startText, ~0ULL, start)) return false;
+    const auto uid = std::to_string(::getuid());
+    const auto expected = "/user.slice/user-" + uid + ".slice/user@" + uid + ".service/app.slice/" + scope;
+    const auto before = process(pid, proc), after = process(pid, proc);
+    const auto group = groupIdentity(expected, groups);
+    if (!before || !after || !group || before->start != start || after->start != start ||
+        before->group != expected || after->group != expected) return false;
+    plan.pid = pid; plan.start = start; plan.group = expected; plan.identity = *group; plan.bound = true;
+    return true;
+}
+inline bool matchesSample(const Plan& plan, const Process& before, const Process& after,
+                          const std::string& groups = "/sys/fs/cgroup") {
+    if (!plan.bound || before.start < plan.start || before.start != after.start ||
+        before.group != plan.group || after.group != plan.group) return false;
+    const auto group = groupIdentity(plan.group, groups);
+    return group && sameGroup(*group, plan.identity);
+}
+inline bool matches(const Plan& plan, long pid, const std::string& proc = "/proc", const std::string& groups = "/sys/fs/cgroup") {
+    if (!plan.bound) return false;
+    const auto before = process(pid, proc), after = process(pid, proc);
+    return before && after && matchesSample(plan, *before, *after, groups);
+}
+} // namespace opening_launch
+// END opening-launch
+
+// The pinned Hyprland backend gets X11 process identity from XRes local client
+// credentials, never _NET_WM_PID. Missing identity fails closed. Native Wayland
+// uses its own peer credentials; never mistake the shared Xwayland client for an app.
+// BEGIN opening-window-identity
+static pid_t openingWindowPid(PHLWINDOW window) {
+    if (!window || !window->backend().valid()) return 0;
+    if (window->backend().isX11()) return std::max<pid_t>(0, window->backend().pid());
+    const auto surface = window->resource();
+    if (!surface || !surface->client()) return 0;
+    pid_t pid = 0; uid_t uid = 0;
+    wl_client_get_credentials(surface->client(), &pid, &uid, nullptr);
+    return uid == ::getuid() && pid > 0 ? pid : 0;
+}
+// END opening-window-identity
+// Placement authority outlives the caller's diagnostic request only while its
+// exact scope and primary window lifetime survive.
+// BEGIN opening-lifetime
+struct SOpeningLifetime {
+    PHLWINDOWREF window;
+    pid_t pid = 0;
+    unsigned long long start = 0;
+    bool closed = false;
+    CHyprSignalListener unmap, destroy;
+};
 struct SOpeningTicket {
     std::chrono::steady_clock::time_point expires;
     WP<CWLSurfaceResource> surface;
     bool observed = false;
     bool ambiguous = false;
+    opening_launch::Plan launch;
+    uint64_t primary = 0;
+    bool forgotten = false;
+    std::shared_ptr<SOpeningLifetime> lifetime;
 };
+static bool openingPrimaryIdentity(const SOpeningTicket& ticket) {
+    if (!ticket.lifetime || ticket.lifetime->closed) return false;
+    const auto window = ticket.lifetime->window.lock();
+    if (!window || window->metadata().stableID() != ticket.primary ||
+        openingWindowPid(window) != ticket.lifetime->pid) return false;
+    const auto before = opening_launch::process(ticket.lifetime->pid), after = opening_launch::process(ticket.lifetime->pid);
+    return before && after && before->start == ticket.lifetime->start &&
+        opening_launch::matchesSample(ticket.launch, *before, *after);
+}
+static bool openingChildOf(const SOpeningTicket& ticket, PHLWINDOW window, bool requireHome = true) {
+    const auto primary = ticket.lifetime ? ticket.lifetime->window.lock() : PHLWINDOW{};
+    if (!window || !primary || !openingPrimaryIdentity(ticket) || !primary->mapped()) return false;
+    if (requireHome && (!primary->m_workspace ||
+        primary->m_workspace->addressableName() != std::to_string(ticket.launch.workspace))) return false;
+    std::set<uint64_t> visited;
+    for (auto parent = window->backend().parent(); parent && visited.size() < 16; parent = parent->backend().parent()) {
+        if (!visited.insert(parent->metadata().stableID()).second) return false;
+        if (parent == primary) return true;
+    }
+    return false;
+}
 static std::map<std::string, SOpeningTicket> openingTickets;
 static void pruneOpeningTickets() {
     const auto now = std::chrono::steady_clock::now();
-    std::erase_if(openingTickets, [now](const auto& item) { return item.second.expires <= now; });
+    std::erase_if(openingTickets, [now](const auto& item) {
+        const auto& ticket = item.second;
+        if (!ticket.launch.bound) return ticket.forgotten || ticket.expires <= now;
+        // Diagnostic expiry and caller teardown do not cancel a possibly executed launch.
+        // Keep the exact scope, including descendants after the launcher exits, protected.
+        const auto group = opening_launch::groupIdentity(ticket.launch.group);
+        if (!group || !opening_launch::sameGroup(*group, ticket.launch.identity)) return true;
+        return ticket.primary && (!ticket.lifetime || ticket.lifetime->closed || !ticket.lifetime->window.lock());
+    });
 }
+static void forgetOpeningTicket(const std::string& token) {
+    const auto found = openingTickets.find(token);
+    if (found == openingTickets.end()) return;
+    if (!found->second.launch.bound) { openingTickets.erase(found); return; }
+    found->second.forgotten = true;
+    found->second.surface.reset();
+}
+static bool openingPrimary(PHLWINDOW window) {
+    pruneOpeningTickets();
+    for (const auto& [token, ticket] : openingTickets)
+        if (ticket.lifetime && ticket.lifetime->window.lock() == window && ticket.primary == window->metadata().stableID()) return true;
+    return false;
+}
+static void retireOpeningPrimary(PHLWINDOW window) {
+    std::erase_if(openingTickets, [&](const auto& item) {
+        return item.second.lifetime && item.second.lifetime->window.lock() == window;
+    });
+}
+static void releaseOpeningOwnerInput(wl_client* client, SP<CWLSurfaceResource> surface) noexcept {
+    if (!client) return;
+    try {
+        pid_t pid = 0; uid_t uid = 0;
+        bool sharedX11Client = false;
+        PHLWINDOW inputWindow;
+        // X11 clients share the Xwayland connection. Only the exact surface
+        // receiving physical input can identify the corresponding X11 app.
+        for (const auto& window : Desktop::windowState()->windows()) {
+            const auto resource = window ? window->resource() : SP<CWLSurfaceResource>{};
+            if (!window || !resource || resource->client() != client) continue;
+            sharedX11Client = sharedX11Client || window->backend().isX11();
+            if (!window->mapped() || !surface || resource != surface) continue;
+            inputWindow = window;
+            pid = openingWindowPid(window);
+            if (pid <= 0) return;
+            break;
+        }
+        if (!pid) {
+            if (sharedX11Client) return;
+            wl_client_get_credentials(client, &pid, &uid, nullptr);
+            if (uid != ::getuid() || pid <= 0) return;
+        }
+        std::erase_if(openingTickets, [&](const auto& item) {
+            const auto& ticket = item.second;
+            return opening_launch::matches(ticket.launch, pid) ||
+                (inputWindow && ticket.lifetime && ticket.lifetime->window.lock() == inputWindow) ||
+                (inputWindow && openingChildOf(ticket, inputWindow, false));
+        });
+    } catch (...) {} // Physical input must always reach the owner.
+}
+// END opening-lifetime
 static void openingProtocolRequest(wl_protocol_logger_type direction, const wl_protocol_logger_message* message) noexcept {
     if (direction != WL_PROTOCOL_LOGGER_REQUEST || !message || !message->resource || !message->message ||
         !message->arguments || message->arguments_count != 2 ||
@@ -998,7 +1207,7 @@ static void openingProtocolRequest(wl_protocol_logger_type direction, const wl_p
         const char* token = message->arguments[0].s;
         if (!token || std::strlen(token) != 32 || !message->arguments[1].o) return;
         const auto found = openingTickets.find(token);
-        if (found == openingTickets.end() || found->second.expires <= std::chrono::steady_clock::now()) return;
+        if (found == openingTickets.end() || found->second.forgotten || found->second.expires <= std::chrono::steady_clock::now()) return;
         auto surface = CWLSurfaceResource::fromResource(reinterpret_cast<wl_resource*>(message->arguments[1].o));
         if (!surface || surface->client() != wl_resource_get_client(message->resource)) return;
         auto& ticket = found->second;
@@ -1012,7 +1221,7 @@ static std::string openingRequest(const std::string& operation, const std::strin
     if (!std::regex_match(token, std::regex{"[0-9a-f]{32}"}))
         throw std::runtime_error("invalid opening token");
     pruneOpeningTickets();
-    if (operation == "forget") { openingTickets.erase(token); return "ok"; }
+    if (operation == "forget") { forgetOpeningTicket(token); return "ok"; }
     if (operation == "register") {
         if (admissionPaused || openingTickets.size() >= 64 || openingTickets.contains(token))
             throw std::runtime_error("opening ticket is unavailable");
@@ -1024,7 +1233,8 @@ static std::string openingRequest(const std::string& operation, const std::strin
     std::string windows = "[";
     bool first = true;
     const bool ambiguous = found != openingTickets.end() && found->second.ambiguous;
-    if (found != openingTickets.end() && !ambiguous) {
+    if (found != openingTickets.end() && !ambiguous && !found->second.forgotten &&
+        found->second.expires > std::chrono::steady_clock::now()) {
         const auto observed = found->second.surface.lock();
         if (observed) for (const auto& window : Desktop::windowState()->windows()) {
             if (!window->mapped() || window->resource() != observed) continue;
@@ -1035,8 +1245,114 @@ static std::string openingRequest(const std::string& operation, const std::strin
         }
     }
     windows += ']';
-    return std::format("{{\"schema\":1,\"token\":\"{}\",\"ambiguous\":{},\"windows\":{}}}", token, ambiguous, windows);
+    std::string placed = "[]";
+    if (found != openingTickets.end() && !ambiguous && !found->second.forgotten &&
+        found->second.expires > std::chrono::steady_clock::now() && found->second.lifetime) {
+        const auto& ticket = found->second;
+        const auto window = ticket.lifetime->window.lock();
+        const auto pid = openingWindowPid(window);
+        if (window && window->mapped() && window->metadata().stableID() == ticket.primary &&
+            pid > 0 && openingPrimaryIdentity(ticket))
+            placed = std::format("[{{\"address\":\"0x{:x}\",\"stableId\":\"{:x}\",\"pid\":{}}}]",
+                reinterpret_cast<uintptr_t>(window.get()), ticket.primary, pid);
+    }
+    return std::format("{{\"schema\":1,\"token\":\"{}\",\"ambiguous\":{},\"windows\":{},\"placed\":{}}}", token, ambiguous, windows, placed);
 }
+
+// BEGIN opening-control
+static std::string openingControlRequest(const std::string& request) {
+    if (request.size() > 256) throw std::runtime_error("opening request exceeds its bound");
+    std::istringstream input(request);
+    std::string command, operation, token, extra;
+    if (!(input >> command >> operation >> token) || command != "ghost-opening" ||
+        !std::regex_match(token, std::regex{"[0-9a-f]{32}"}))
+        throw std::runtime_error("opening requires an operation and exact token");
+    if (operation != "prepare" && operation != "bind") {
+        if (input >> extra) throw std::runtime_error("unexpected opening arguments");
+        return openingRequest(operation, token);
+    }
+    std::string a, b, c;
+    if (!(input >> a >> b >> c) || (input >> extra)) throw std::runtime_error("invalid pre-map opening arguments");
+    pruneOpeningTickets();
+    const auto found = openingTickets.find(token);
+    if (admissionPaused || found == openingTickets.end() || found->second.forgotten ||
+        found->second.expires <= std::chrono::steady_clock::now() || found->second.observed || found->second.ambiguous)
+        throw std::runtime_error("pre-map opening ticket is unavailable");
+    auto& plan = found->second.launch;
+    if (operation == "prepare") {
+        if (!opening_launch::prepare(plan, a, b, c)) throw std::runtime_error("invalid pre-map opening placement");
+        return "ok pre-map-fresh-v1";
+    }
+    if (!opening_launch::bind(plan, token, a, b, c)) throw std::runtime_error("pre-map launch identity was not verified");
+    return "ok";
+}
+// END opening-control
+
+// BEGIN opening-placement
+// Hyprland sets mapped=true before reading static rules. FIRST_MAP is valid
+// only at these static-rule hook call sites, before workspace/focus rules apply.
+static bool openingRulePhase(Desktop::Rule::CWindowRuleApplicator* rules, bool preRead = false) {
+    const auto window = rules->m_window.lock();
+    return window && ((window->m_state & Desktop::View::WINDOW_STATE_FIRST_MAP) || (preRead && !window->mapped()));
+}
+static void applyOpeningRules(Desktop::Rule::CWindowRuleApplicator* rules, bool initialPlacement) noexcept {
+    try {
+    const auto window = rules->m_window.lock();
+    if (admissionPaused || !window || !initialPlacement) return;
+    const auto surface = window->resource();
+    if (!surface) return;
+    const auto lease = applicationLeaseForClient(surface->client());
+    if (lease && (lease->paused || ownerInputActive(*lease))) return;
+    const auto pid = openingWindowPid(window);
+    if (pid <= 0) return;
+    const auto before = opening_launch::process(pid), after = opening_launch::process(pid);
+    pruneOpeningTickets();
+    SOpeningTicket* match = nullptr;
+    for (auto& [token, ticket] : openingTickets) {
+        if (!ticket.ambiguous && ((before && after && opening_launch::matchesSample(ticket.launch, *before, *after)) ||
+            openingChildOf(ticket, window))) {
+            if (match) return; // Never pick one of two competing launch identities.
+            match = &ticket;
+        }
+    }
+    if (!match) return;
+    const auto stable = window->metadata().stableID();
+    if (!stable) return;
+    bool primary = match->primary == stable && match->lifetime && match->lifetime->window.lock() == window;
+    if (!match->primary) {
+        if (window->backend().parent()) return;
+        primary = true;
+    }
+    if (!primary && !openingChildOf(*match, window)) return;
+    if (primary && match->lifetime && !openingPrimaryIdentity(*match)) return;
+    if (primary && !match->lifetime) {
+        if (!before || !after || !opening_launch::matchesSample(match->launch, *before, *after)) return;
+        auto lifetime = std::make_shared<SOpeningLifetime>();
+        lifetime->window = window;
+        lifetime->pid = pid;
+        lifetime->start = before->start;
+        const std::weak_ptr<SOpeningLifetime> weak = lifetime;
+        lifetime->unmap = window->m_events.unmap.listen([weak] { if (auto live = weak.lock()) live->closed = true; });
+        lifetime->destroy = window->m_events.destroy.listen([weak] { if (auto live = weak.lock()) live->closed = true; });
+        match->lifetime = std::move(lifetime);
+    }
+    auto workspace = std::to_string(match->launch.workspace) + " silent";
+    Math::SExpressionVec2 size{std::to_string(match->launch.width), std::to_string(match->launch.height)};
+    rules->static_.noInitialFocus = true;
+    rules->focusOnActivate().set(false, Desktop::Types::PRIORITY_SET_PROP);
+    rules->static_.workspace = std::move(workspace);
+    if (primary) {
+        rules->static_.floating = true;
+        rules->static_.center = true;
+        rules->static_.size = std::move(size);
+        match->primary = stable;
+    }
+    } catch (...) {
+        // Admission failures never unwind through compositor rule callbacks.
+        // No global focus, pointer, window-close, or recovery mutation is attempted.
+    }
+}
+// END opening-placement
 
 // Read-only opening diagnostics bind every field to one current native window.
 // This never enrolls a lease, changes placement or wakes the target.
@@ -1235,7 +1551,7 @@ static void restoreClientSelectionGuards(Guards& guards, wl_client* client) {
 }
 
 static void restoreRelatedWindows(SApplicationLease& lease, wl_client* selectedClient = nullptr,
-                                  const SApplicationLease* selection = nullptr) {
+                                  SApplicationLease* selection = nullptr) {
     for (auto it = lease.relatedWindows.begin(); it != lease.relatedWindows.end();) {
         auto window = it->second.window.lock();
         auto resource = window ? window->resource() : SP<CWLSurfaceResource>{};
@@ -1243,6 +1559,16 @@ static void restoreRelatedWindows(SApplicationLease& lease, wl_client* selectedC
         if (selection && window && !applicationWindowAllowed(*selection, window)) { ++it; continue; }
         if (window && window->metadata().stableID() == it->first) {
             auto rules = window->m_ruleApplicator.get();
+            // A portal handoff samples the temporary overrides before releasing
+            // the parent lease. Carry the real originals into the dialog lease.
+            if (selection) {
+                const auto next = selection->windows.find(it->first);
+                if (next != selection->windows.end() && next->second.window.lock() == window) {
+                    next->second.focusOnActivate = it->second.focusOnActivate;
+                    next->second.noInitialFocus = it->second.noInitialFocus;
+                }
+            }
+            rules->focusOnActivate().matchOptional(it->second.focusOnActivate, Desktop::Types::PRIORITY_SET_PROP);
             rules->static_.noInitialFocus = it->second.noInitialFocus;
             if (!window->mapped()) rules->static_.workspace = it->second.originalWorkspace;
         }
@@ -1450,7 +1776,7 @@ static std::string claimApplication(const std::string& address, const std::strin
         throw std::runtime_error("invalid lease owner token");
     const auto parent = selected->backend().parent();
     const auto parentResource = parent ? parent->resource() : SP<CWLSurfaceResource>{};
-    retained->windowBound = parentResource && parentResource->client() != client;
+    retained->windowBound = openingPrimary(selected) || (parentResource && parentResource->client() != client);
     retained->windowRoot = selected;
     for (const auto& window : Desktop::windowState()->windows())
         retained->baselineWindows.insert(window->metadata().stableID());
@@ -1498,6 +1824,8 @@ static std::string claimApplication(const std::string& address, const std::strin
         catch (...) { recordApplicationFailure(client, "claim rollback failed"); return recoverableFailure; }
         throw;
     }
+    // Only a completed claim transfers placement ownership to the normal lease.
+    retireOpeningPrimary(selected);
     return success;
 }
 
@@ -1513,6 +1841,8 @@ static CFunctionHook* staticRulesHook = nullptr;
 static CFunctionHook* staticRecheckHook = nullptr;
 static CFunctionHook* clipboardSelectionHook = nullptr;
 static CFunctionHook* primarySelectionHook = nullptr;
+static CFunctionHook* captureCopyHook = nullptr;
+static CFunctionHook* captureUVHook = nullptr;
 
 #if !defined(__linux__) || !defined(__x86_64__)
 #error "Native lifecycle detours require the verified Linux x86_64 ABI"
@@ -1539,9 +1869,25 @@ static void restoreAgentPointers(wl_client* client) {
             scrollPointers.erase(pointer.get());
         }
 }
-static void noteOwnerInput(wl_client* client, bool keyboard) {
+static void noteOwnerInput(wl_client* client, bool keyboard, SP<CWLSurfaceResource> surface = {}) {
+    releaseOpeningOwnerInput(client, surface);
     auto lease = client ? applicationLeaseForClient(client) : nullptr;
+    // A routed portal has its own Wayland client. Physical input to that exact
+    // retained dialog pauses its owning application, not the shared portal app.
+    if (!lease && surface) {
+        for (const auto& [id, candidate] : applicationLeases) {
+            for (const auto& [stable, retained] : candidate->relatedWindows) {
+                const auto window = retained.window.lock();
+                if (window && window->mapped() && window->metadata().stableID() == stable && window->resource() == surface) {
+                    lease = candidate.get();
+                    break;
+                }
+            }
+            if (lease) break;
+        }
+    }
     if (!lease) return;
+    client = lease->client;
     const bool wasActive = ownerInputActive(*lease);
     lease->ownerInputUntil = std::chrono::steady_clock::now() + ownerIdleResume;
     cancelKeyboardClient(client);
@@ -1576,18 +1922,18 @@ static void beforeKeyboardFocus(CSeatManager* manager, SP<CWLSurfaceResource>& s
     reinterpret_cast<Original>(keyboardFocusHook->m_original)(manager, surface);
 }
 static void ownerKeyboardKey(CSeatManager* manager, uint32_t timeMs, uint32_t key, wl_keyboard_key_state state) {
-    noteOwnerInput(seatFocusClient(manager->m_state.keyboardFocusResource), true);
+    noteOwnerInput(seatFocusClient(manager->m_state.keyboardFocusResource), true, manager->m_state.keyboardFocus.lock());
     using Original = void (*)(CSeatManager*, uint32_t, uint32_t, wl_keyboard_key_state);
     reinterpret_cast<Original>(keyboardKeyHook->m_original)(manager, timeMs, key, state);
 }
 static void ownerPointerButton(CSeatManager* manager, uint32_t timeMs, uint32_t key, wl_pointer_button_state state) {
-    noteOwnerInput(seatFocusClient(manager->m_state.pointerFocusResource), false);
+    noteOwnerInput(seatFocusClient(manager->m_state.pointerFocusResource), false, manager->m_state.pointerFocus.lock());
     using Original = void (*)(CSeatManager*, uint32_t, uint32_t, wl_pointer_button_state);
     reinterpret_cast<Original>(pointerButtonHook->m_original)(manager, timeMs, key, state);
 }
 static void ownerPointerAxis(CSeatManager* manager, uint32_t timeMs, wl_pointer_axis axis, double value, int32_t discrete,
                              int32_t value120, wl_pointer_axis_source source, wl_pointer_axis_relative_direction relative) {
-    noteOwnerInput(seatFocusClient(manager->m_state.pointerFocusResource), false);
+    noteOwnerInput(seatFocusClient(manager->m_state.pointerFocusResource), false, manager->m_state.pointerFocus.lock());
     using Original = void (*)(CSeatManager*, uint32_t, wl_pointer_axis, double, int32_t, int32_t, wl_pointer_axis_source,
                               wl_pointer_axis_relative_direction);
     reinterpret_cast<Original>(pointerAxisHook->m_original)(manager, timeMs, axis, value, discrete, value120, source, relative);
@@ -1637,34 +1983,40 @@ static SApplicationLease* relatedApplicationLease(PHLWINDOW window) {
     return nullptr;
 }
 
-static void routeRelatedApplicationWindow(Desktop::Rule::CWindowRuleApplicator* rules, PHLWINDOW window) {
+static void routeRelatedApplicationWindow(Desktop::Rule::CWindowRuleApplicator* rules, PHLWINDOW window, bool initialPlacement) {
     auto lease = relatedApplicationLease(window);
-    if (!lease || window->mapped()) return;
+    if (!lease || !initialPlacement) return;
     std::erase_if(lease->relatedWindows, [](const auto& entry) { return !entry.second.window.lock(); });
     if (!lease->relatedWindows.contains(window->metadata().stableID())) {
         if (lease->relatedWindows.size() >= 64) return;
         SLeasedWindow saved;
         saved.window = window; saved.createdWhileLeased = true;
+        const auto& activation = rules->focusOnActivate();
+        if (activation.hasValue() && activation.getPriority() == Desktop::Types::PRIORITY_SET_PROP)
+            saved.focusOnActivate = activation.value();
         saved.noInitialFocus = rules->static_.noInitialFocus;
         saved.originalWorkspace = rules->static_.workspace;
         lease->relatedWindows.emplace(window->metadata().stableID(), std::move(saved));
     }
     rules->static_.workspace = lease->homeWorkspaceRule;
     rules->static_.noInitialFocus = true;
+    // The portal is a separate client. Block delayed activation on this
+    // verified dialog even before it receives a dedicated input lease.
+    rules->focusOnActivate().set(false, Desktop::Types::PRIORITY_SET_PROP);
 }
 
-static void enforceApplicationRules(Desktop::Rule::CWindowRuleApplicator* rules) {
+static void enforceApplicationRules(Desktop::Rule::CWindowRuleApplicator* rules, bool initialPlacementPhase) {
     auto window = rules->m_window.lock();
     auto surface = window ? window->resource() : SP<CWLSurfaceResource>{};
     auto lease = surface ? applicationLeaseForClient(surface->client()) : nullptr;
     // Owner takeover also suspends rule mutations for windows the owner opens.
     if (lease && (lease->paused || ownerInputActive(*lease))) return;
-    if (!lease || !applicationWindowAllowed(*lease, window)) { routeRelatedApplicationWindow(rules, window); return; }
+    if (!lease || !applicationWindowAllowed(*lease, window)) { routeRelatedApplicationWindow(rules, window, initialPlacementPhase); return; }
     const auto existing = lease->windows.find(window->metadata().stableID());
     const bool newlyObserved = existing == lease->windows.end();
     // Only verified children receive initial routing. An unparented sibling
     // can belong to the owner even after the physical-input idle timer expires.
-    const bool initialPlacement = !window->mapped() && relatedApplicationLease(window) == lease;
+    const bool initialPlacement = initialPlacementPhase && relatedApplicationLease(window) == lease;
     const bool newlyCreated = newlyObserved && initialPlacement;
     const bool clampWorkspace = initialPlacement && (newlyCreated || (!newlyObserved && existing->second.createdWhileLeased));
     std::string originalWorkspace;
@@ -1688,13 +2040,17 @@ static void enforceApplicationRules(Desktop::Rule::CWindowRuleApplicator* rules)
 static bool privateStaticRules(Desktop::Rule::CWindowRuleApplicator* rules, bool preRead) {
     using Original = bool (*)(Desktop::Rule::CWindowRuleApplicator*, bool);
     const auto result = reinterpret_cast<Original>(staticRulesHook->m_original)(rules, preRead);
-    enforceApplicationRules(rules);
+    const auto initialPlacement = openingRulePhase(rules, preRead);
+    applyOpeningRules(rules, initialPlacement);
+    enforceApplicationRules(rules, initialPlacement);
     return result;
 }
 static void privateStaticRecheck(Desktop::Rule::CWindowRuleApplicator* rules) {
     using Original = void (*)(Desktop::Rule::CWindowRuleApplicator*);
     reinterpret_cast<Original>(staticRecheckHook->m_original)(rules);
-    enforceApplicationRules(rules);
+    const auto initialPlacement = openingRulePhase(rules);
+    applyOpeningRules(rules, initialPlacement);
+    enforceApplicationRules(rules, initialPlacement);
 }
 static void sharedClipboardSelection(CSeatManager* manager, SP<IDataSource>& source) {
     using Original = void (*)(CSeatManager*, SP<IDataSource>&);
@@ -1706,8 +2062,92 @@ static void sharedPrimarySelection(CSeatManager* manager, SP<IDataSource>& sourc
     reinterpret_cast<Original>(primarySelectionHook->m_original)(manager, source);
     broadcastSharedSelection(true);
 }
-// Hyprland 0.57 computes main-surface UVs with the XDG client geometry itself, so the
-// 0.56 correction hook was removed: keeping it cropped leased windows a second time.
+// BEGIN capture-uv
+// Pure texture coordinates. No live window geometry or configuration is written.
+namespace capture_uv {
+struct Vec { double x = 0, y = 0; };
+struct Box { double x = 0, y = 0, w = 0, h = 0; };
+struct Plan { bool supported = true, correction = false; Vec top{}, bottom{1, 1}; };
+inline Plan plan(Vec logical, Box geometry, Vec buffer, double scale, int transform, bool hasSource, Box source) {
+    const auto positive = [](double value) { return std::isfinite(value) && value > 0; };
+    const auto nonnegative = [](double value) { return std::isfinite(value) && value >= 0; };
+    Plan result;
+    if (!positive(logical.x) || !positive(logical.y) || !positive(buffer.x) || !positive(buffer.y) || !positive(scale) ||
+        !nonnegative(geometry.x) || !nonnegative(geometry.y) || !positive(geometry.w) || !positive(geometry.h) ||
+        geometry.x + geometry.w > logical.x || geometry.y + geometry.h > logical.y) return {false};
+    result.correction = geometry.x != 0 || geometry.y != 0 || geometry.w != logical.x || geometry.h != logical.y;
+    // Leave unsupported exports untouched for other screen-sharing clients.
+    // Orbit's observer sees the explicit support flag and refuses such a frame.
+    if (result.correction && transform != 0) return {false};
+    if (!result.correction) return result;
+    Vec top{}, bottom{1, 1};
+    if (hasSource) {
+        if (!nonnegative(source.x) || !nonnegative(source.y) || !positive(source.w) || !positive(source.h) ||
+            (source.x + source.w) * scale > buffer.x || (source.y + source.h) * scale > buffer.y) return {false};
+        top = {source.x * scale / buffer.x, source.y * scale / buffer.y};
+        bottom = {(source.x + source.w) * scale / buffer.x, (source.y + source.h) * scale / buffer.y};
+    }
+    const Vec range{bottom.x - top.x, bottom.y - top.y};
+    // Start from the committed source, never from already undersize-cropped UVs.
+    result.top = {top.x + geometry.x / logical.x * range.x, top.y + geometry.y / logical.y * range.y};
+    result.bottom = {top.x + (geometry.x + geometry.w) / logical.x * range.x,
+                     top.y + (geometry.y + geometry.h) / logical.y * range.y};
+    return result;
+}
+struct Bound { const void* frame; const void* window; const void* surface; Plan uv; };
+inline thread_local const Bound* active = nullptr;
+struct Scope {
+    const Bound* previous;
+    explicit Scope(const Bound* binding) : previous(active) { active = binding; }
+    explicit Scope(const Bound& binding) : Scope(&binding) {}
+    ~Scope() { active = previous; }
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
+};
+inline bool applies(const void* window, const void* surface, bool main, bool exporting) {
+    return active && active->window == window && active->surface == surface && main && exporting && active->uv.correction;
+}
+}
+// END capture-uv
+
+static capture_uv::Plan windowCaptureUV(PHLWINDOW window, SP<CWLSurfaceResource> surface) {
+    const auto xdg = window ? windowXdg(window) : nullptr;
+    if (!xdg || !surface || window->resource() != surface) return {false};
+    const auto geometry = xdg->m_current.geometry;
+    const auto& current = surface->m_current;
+    const auto source = current.viewport.source;
+    return capture_uv::plan({current.size.x, current.size.y}, {geometry.x, geometry.y, geometry.w, geometry.h},
+                            {current.bufferSize.x, current.bufferSize.y}, current.scale, static_cast<int>(current.transform),
+                            current.viewport.hasSource, {source.x, source.y, source.w, source.h});
+}
+
+static void copyApplicationFrame(Screenshare::CScreenshareFrame* frame) {
+    using Original = void (*)(Screenshare::CScreenshareFrame*);
+    // This scope includes deferred pass execution inside endRender, unlike a
+    // scope around renderWindow, which only queues the surface draw elements.
+    // m_session is a weak pointer over a unique pointer: lock() asserts and aborts the
+    // compositor (measured 9 Nov 2026). The raw get() is valid for this synchronous call.
+    const auto* session = frame->m_session.get();
+    const auto window = session && session->m_type == Screenshare::SHARE_WINDOW ? session->m_window.lock() : PHLWINDOW{};
+    const auto surface = window ? window->resource() : SP<CWLSurfaceResource>{};
+    const auto uv = window && leasedWindow(window) ? windowCaptureUV(window, surface) : capture_uv::Plan{false};
+    const capture_uv::Bound binding{frame, window.get(), surface.get(), uv};
+    capture_uv::Scope scope(uv.supported ? &binding : nullptr);
+    reinterpret_cast<Original>(captureCopyHook->m_original)(frame);
+}
+
+static void applicationCaptureUV(Render::IElementRenderer* renderer, Render::CRenderContext& ctx, PHLWINDOW window,
+                                 SP<CWLSurfaceResource> surface, PHLMONITOR monitor, bool main,
+                                 const Vector2D& projected, const Vector2D& unscaled, bool fixMisaligned) {
+    using Original = void (*)(Render::IElementRenderer*, Render::CRenderContext&, PHLWINDOW, SP<CWLSurfaceResource>,
+                             PHLMONITOR, bool, const Vector2D&, const Vector2D&, bool);
+    reinterpret_cast<Original>(captureUVHook->m_original)(renderer, ctx, window, surface, monitor, main, projected, unscaled, fixMisaligned);
+    if (!capture_uv::applies(window.get(), surface.get(), main, ctx.m_data.projectionType == Render::RPT_EXPORT)) return;
+    const auto& uv = capture_uv::active->uv;
+    ctx.m_data.primarySurfaceUVTopLeft = {uv.top.x, uv.top.y};
+    ctx.m_data.primarySurfaceUVBottomRight = {uv.bottom.x, uv.bottom.y};
+}
+
 static CFunctionHook* applicationHook(const std::string& qualified, void* replacement) {
     const auto matches = HyprlandAPI::findFunctionsByName(PHANDLE, qualified.substr(qualified.rfind("::") + 2));
     void* address = nullptr;
@@ -1722,6 +2162,8 @@ static CFunctionHook* applicationHook(const std::string& qualified, void* replac
     return hook;
 }
 static void installApplicationHooks() {
+    captureCopyHook = applicationHook("Screenshare::CScreenshareFrame::copy", reinterpret_cast<void*>(copyApplicationFrame));
+    captureUVHook = applicationHook("Render::IElementRenderer::calculateUVForSurface", reinterpret_cast<void*>(applicationCaptureUV));
     keyboardFocusHook = applicationHook("CSeatManager::setKeyboardFocus", reinterpret_cast<void*>(beforeKeyboardFocus));
     keyboardKeyHook = applicationHook("CSeatManager::sendKeyboardKey", reinterpret_cast<void*>(ownerKeyboardKey));
     pointerButtonHook = applicationHook("CSeatManager::sendPointerButton", reinterpret_cast<void*>(ownerPointerButton));
@@ -1736,7 +2178,7 @@ static void installApplicationHooks() {
 }
 static void removeApplicationHooks() {
     for (auto slot : {&keyboardFocusHook, &keyboardKeyHook, &pointerButtonHook, &pointerAxisHook, &popupGrabHook, &popupMapHook, &simulatedMotionHook,
-                      &staticRulesHook, &staticRecheckHook, &clipboardSelectionHook, &primarySelectionHook}) {
+                      &staticRulesHook, &staticRecheckHook, &clipboardSelectionHook, &primarySelectionHook, &captureCopyHook, &captureUVHook}) {
         if (!*slot) continue;
         if (!HyprlandAPI::removeFunctionHook(PHANDLE, *slot))
             throw std::runtime_error("cannot remove application lifecycle hook");
@@ -3059,11 +3501,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         }});
     registerCtl(SHyprCtlCommand{"ghost-opening", false,
         [](eHyprCtlOutputFormat, std::string request) {
-            std::istringstream input(request);
-            std::string command, operation, token, extra;
-            if (!(input >> command >> operation >> token) || (input >> extra))
-                return std::string{"refused: opening requires an operation and exact token"};
-            try { return openingRequest(operation, token); }
+            try { return openingControlRequest(request); }
             catch (const std::exception& error) { return std::string{"refused: "} + error.what(); }
         }});
     registerCtl(SHyprCtlCommand{"ghost-window-constraints", false,
@@ -3209,11 +3647,14 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         const auto geometry = xdg->m_current.geometry;
         const auto goal = target.window->size(Desktop::View::IGeometric::GEOMETRIC_GOAL);
         const auto surface = target.surface->m_current.size;
-        return std::format("{{\"suspended\":{},\"render_unfocused\":{},\"window\":[{},{}],\"surface\":[{},{}],\"geometry\":[{},{},{},{}],\"motion_active\":{},\"motion_ms\":{}}}",
+        const auto captureSupported = windowCaptureUV(target.window, target.surface).supported;
+        const auto captureAligned = captureSupported && captureCopyHook && captureUVHook;
+        return std::format("{{\"suspended\":{},\"render_unfocused\":{},\"window\":[{},{}],\"surface\":[{},{}],\"geometry\":[{},{},{},{}],\"motion_active\":{},\"motion_ms\":{},\"captureGeometryAligned\":{},\"captureGeometrySupported\":{}}}",
             suspended ? "true" : "false",
             target.window->m_ruleApplicator->renderUnfocused().valueOrDefault() ? "true" : "false",
             goal.x, goal.y, surface.x, surface.y, geometry.x, geometry.y, geometry.w, geometry.h,
-            pumps.contains(address) ? "true" : "false", static_cast<int>(pumpRemainingSeconds(address) * 1000));
+            pumps.contains(address) ? "true" : "false", static_cast<int>(pumpRemainingSeconds(address) * 1000),
+            captureAligned ? "true" : "false", captureSupported ? "true" : "false");
     }});
     registerCtl(SHyprCtlCommand{"ghost-keyboard-prepare", false, cmdKeyboardPreparation});
     registerCtl(SHyprCtlCommand{"ghost-keyboard-cancel", false, cmdKeyboardPreparation});

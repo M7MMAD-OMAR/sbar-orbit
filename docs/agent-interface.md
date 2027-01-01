@@ -307,21 +307,10 @@ See [CLI equivalents](cli.md): `native-monitors` and
 `native-present JSON|@FILE|-`.
 
 
-Opening requests silent placement, no initial focus and disabled focus-on-activation.
-An existing activation server can activate its application before request
-attribution. Orbit does not dispatch owner refocus or warp the physical pointer
-back. If a new exact candidate already has owner focus, it returns `opened:false`
-with `candidateReason:owner-input`, without post-map placement. Inspect that
-candidate without taking owner input. A focus race after earlier placement
-returns opening uncertainty rather than claiming no placement happened. These
-checks do not prove that arbitrary applications never activate themselves.
-
-Atomic post-map placement of activation-token and launch-scope windows currently
-requires Hyprland's Lua config manager (`eval`). With a non-Lua configuration,
-ordinary exec-rule opening can use the existing dispatch fallback, but forwarded
-placement returns `OPENING_UNCERTAIN` rather than inventing success or switching
-focus. That non-Lua forwarded path has no live acceptance on this host. Inspect
-the mapped candidate before doing anything further; never blindly relaunch it.
+`orbit_open` requests silent placement during initial mapping. `opened:true`
+requires a receipt for the exact window and a geometry sample. Inspect forwarded
+or unconfirmed candidates where they mapped and reuse the same request ID after
+uncertain delivery. See the [desktop opening contract](desktop-only.md).
 
 `orbit_handoff_candidates` returns window metadata. Explicit handoff, input and
 capture require a current source/ABI-matched native plugin. The system clipboard

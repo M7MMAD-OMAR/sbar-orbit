@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.native.semantic_actions import SemanticActions, SemanticError, control_request
-from src.native.session import NativeSession, NativeRefError
+from src.native.session import NativeSession, NativeRefError, CaptureGeometry
 from src.native.transport import OWNER_PAUSED
 from src.native.control import ActionControl, ControlError
 
@@ -121,6 +121,14 @@ class Tests(unittest.TestCase):
             self.assertEqual(error.exception.delivery,'not-delivered')
             self.assertEqual(self.session.commands,[])
             self.session.size,self.session.geometry=[800,600],None
+    def test_pointer_ref_export_alignment_change_between_prepare_and_send_never_clicks(self):
+        action=dict(ACTION,type='ref-click')
+        self.session.geometry=CaptureGeometry((25,25,800,600),False)
+        token=self.prepare(action)
+        self.session.geometry=CaptureGeometry((25,25,800,600),True)
+        with self.assertRaises(SemanticError) as error:self.manager.send(token,action)
+        self.assertEqual(error.exception.delivery,'not-delivered')
+        self.assertEqual(self.session.commands,[])
     def test_wrong_token_or_modified_content_never_send(self):
         action=dict(ACTION,type='edit-ref',text='private')
         token=self.prepare(action)
@@ -178,7 +186,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.session.sends(),1)
         journal=Path(self.directory.name,'actions.jsonl').read_text()
         self.assertNotIn('private',journal);self.assertNotIn('/org/a11y',journal)
-    def reference_capture(self, *, changed=False, resized=False):
+    def reference_capture(self, *, changed=False, resized=False, geometry=None, alignment_changed=False):
         target=dict(address='0x1',key=(123,'1'),size=[800,600])
         record=dict(role='table cell',name='OwnedFolder',act=1,box=[190,290,100,100])
         reply=dict(status='ok',mutationIdentity=True,toolkit='GTK',node=record,semanticTarget=self.session.proof)
@@ -188,8 +196,9 @@ class Tests(unittest.TestCase):
             if reads and changed: current['node']['name']='Replacement'
             reads.append(current)
             return current
+        geometries=iter((geometry,CaptureGeometry(geometry,not geometry.capture_aligned))) if alignment_changed else None
         session=SimpleNamespace(plan=dict(runtime='/owned',display='wayland-owned'),
-            _tree=tree,_geometry=lambda address: None,_check_target=lambda address: None,
+            _tree=tree,_geometry=lambda address: next(geometries) if geometries else geometry,_check_target=lambda address: None,
             _target=lambda *args: {**target,'size':[900,600] if resized else [800,600]},
             _app=lambda app: SimpleNamespace(profile=Path(self.directory.name)))
         tsv='level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t200\t300\t80\t16\t99\tOwnedFolder\n'
@@ -199,6 +208,18 @@ class Tests(unittest.TestCase):
     def test_reference_point_uses_pixel_label_instead_of_inaccurate_provider_center(self):
         self.assertEqual(self.reference_capture(),dict(point=(240,308),surface=(800,600),geometry=None))
         self.assertEqual(self.session.commands,[])
+    def test_aligned_export_ref_calibration_uses_the_full_target_frame(self):
+        transport=SimpleNamespace(_perform=lambda _:json.dumps(dict(geometry=[25,25,800,600],captureGeometryAligned=True)))
+        geometry=NativeSession._geometry(SimpleNamespace(transport=transport),'0x1@1@owned')
+        with patch('src.native.session.cropped_png') as crop:
+            self.assertEqual(self.reference_capture(geometry=geometry),dict(point=(240,308),surface=(800,600),geometry=geometry))
+            crop.assert_not_called()
+    def test_reference_point_refuses_alignment_change_during_read_only_capture(self):
+        for aligned in (False,True):
+            with self.subTest(aligned=aligned),patch('src.native.session.cropped_png') as crop:
+                with self.assertRaises(NativeRefError):
+                    self.reference_capture(geometry=CaptureGeometry((25,25,800,600),aligned),alignment_changed=True)
+                crop.assert_not_called()
     def test_reference_point_refuses_ui_change_during_capture_without_pointer_input(self):
         with self.assertRaises(NativeRefError): self.reference_capture(changed=True)
         self.assertEqual(self.session.commands,[])

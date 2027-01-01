@@ -51,6 +51,14 @@ class CaptureGeometryChanged(SessionError):
         super().__init__("Native target geometry changed during capture; inspect the current target before another observation")
 
 
+class CaptureGeometry(tuple):
+    """Client rectangle with the loaded plugin's per-target export-origin proof."""
+    def __new__(cls, geometry, aligned=False):
+        value = super().__new__(cls, geometry)
+        value.capture_aligned = aligned
+        return value
+
+
 def capture_remaining(deadline):
     """Cooperative absolute budget, never a fresh per-frame wait. Blocking native/FS calls are not preempted."""
     if type(deadline) not in (int, float) or not 0 < deadline < 1e100 or not math.isfinite(deadline):
@@ -128,6 +136,10 @@ def visible_crop(image_size, surface_size, geometry):
     large as the window, so the margin at the far edges is not in it; the crop is the part of the
     geometry the capture holds. None when the geometry starts at the origin and nothing needs cropping.
     """
+    # A corrected export already maps this rectangle to the entire window-sized
+    # frame. Applying the legacy origin crop again would discard real content.
+    if getattr(geometry, "capture_aligned", False) is True:
+        return None
     (width, height), (goal_w, goal_h), (gx, gy, gw, gh) = image_size, surface_size, geometry
     if gx == 0 and gy == 0:
         return None
@@ -425,17 +437,30 @@ class NativeSession:
         return target["pointer"]
 
     def _geometry(self, address):
-        """The window geometry rectangle inside its surface, or None when the compositor does not say."""
+        """Client geometry and export alignment from the exact acknowledged target."""
         try:
-            geometry = json.loads(self.transport._perform("ghost-state " + address)).get("geometry")
+            state = json.loads(self.transport._perform("ghost-state " + address))
         except TargetClosed:
             raise
         except (HostError, ValueError):
             return None  # not an XDG toplevel, or no readable state: capture it uncropped, as before
-        if (not isinstance(geometry, list) or len(geometry) != 4
-                or any(type(value) not in (int, float) for value in geometry) or geometry[2] <= 0 or geometry[3] <= 0):
+        if not isinstance(state, dict):
             return None
-        return tuple(geometry)
+        aligned = state.get("captureGeometryAligned", False)
+        if type(aligned) is not bool:
+            raise CaptureUnavailable()
+        # Missing fields mean an older plugin and retain its legacy crop. An
+        # explicit unsupported target must not be confused with that fallback.
+        if "captureGeometrySupported" in state and state["captureGeometrySupported"] is not True:
+            raise CaptureUnavailable()
+        geometry = state.get("geometry")
+        if (not isinstance(geometry, list) or len(geometry) != 4
+                or any(type(value) not in (int, float) or not math.isfinite(value) for value in geometry)
+                or geometry[2] <= 0 or geometry[3] <= 0):
+            if aligned:
+                raise CaptureUnavailable()
+            return None
+        return CaptureGeometry(geometry, aligned)
 
     def _await_drag(self, address):
         """The compositor times a click and runs a drag on its own loop; return once it is done."""
@@ -467,7 +492,8 @@ class NativeSession:
             environment = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
                            "XDG_RUNTIME_DIR": self.plan["runtime"],
                            "WAYLAND_DISPLAY": str(Path(self.plan["runtime"]) / self.plan["display"])}
-            margin = geometry is not None and (geometry[0] != 0 or geometry[1] != 0)
+            margin = (geometry is not None and not getattr(geometry, "capture_aligned", False)
+                      and (geometry[0] != 0 or geometry[1] != 0))
             log = self._app(action["appId"]).profile / ("ref-capture-" + uuid.uuid4().hex + ".log")
             image, width, height = bounded_capture(
                 ["/usr/bin/grim"] + (["-t", "ppm"] if margin else []) + ["-T", target["key"][1], "-"],
@@ -476,7 +502,8 @@ class NativeSession:
             current = self._target(action["appId"], action["windowId"])
             after_geometry = self._geometry(address)
             self._check_target(address)
-            if tuple(current["size"]) != surface or geometry != after_geometry:
+            if (tuple(current["size"]) != surface or geometry != after_geometry
+                    or getattr(geometry, "capture_aligned", False) != getattr(after_geometry, "capture_aligned", False)):
                 raise NativeRefError()
             crop = visible_crop((width, height), surface, geometry) if geometry is not None else None
             if crop is not None:
@@ -568,7 +595,8 @@ class NativeSession:
                     log = self._app(app_id).profile / ("capture-" + uuid.uuid4().hex + ".log")
                     geometry = self._geometry(address)
                     # A window with a client side margin is cropped, so it needs raw pixels to cut from.
-                    margin = geometry is not None and (geometry[0] != 0 or geometry[1] != 0)
+                    margin = (geometry is not None and not getattr(geometry, "capture_aligned", False)
+                              and (geometry[0] != 0 or geometry[1] != 0))
                     arguments = (["/usr/bin/grim"] + (["-t", "ppm"] if margin else []) + ["-T", target["key"][1], "-"],
                                  environment, log, margin)
                     return bounded_capture(*arguments, deadline=observation_deadline), captured, surface_size, geometry
@@ -587,6 +615,8 @@ class NativeSession:
                     capture_remaining(observation_deadline)
                     if (geometry is None) != (after_geometry is None):
                         # Availability changed, not reliable evidence of a geometry transition.
+                        raise CaptureUnavailable()
+                    if getattr(geometry, "capture_aligned", False) != getattr(after_geometry, "capture_aligned", False):
                         raise CaptureUnavailable()
                     if tuple(target["size"]) != surface_size or (geometry is not None and after_geometry != geometry):
                         return None

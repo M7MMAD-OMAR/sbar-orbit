@@ -28,21 +28,14 @@ Use an exact discovered registration ID. Opening keeps the normal owner profile,
 leaves the application open, and requests silent workspace placement with no initial
 focus. Continuous focus preservation is not established; see [the live report](native-opening.md).
 
-Opening requests silent placement, no initial focus and disabled focus-on-activation.
-An existing activation server can activate its application before request
-attribution. Orbit does not dispatch owner refocus or warp the physical pointer
-back. If a new exact candidate already has owner focus, it returns `opened:false`
-with `candidateReason:owner-input`, without post-map placement. Inspect that
-candidate without taking owner input. A focus race after earlier placement
-returns opening uncertainty rather than claiming no placement happened. These
-checks do not prove that arbitrary applications never activate themselves.
-
-Atomic post-map placement of activation-token and launch-scope windows currently
-requires Hyprland's Lua config manager (`eval`). With a non-Lua configuration,
-ordinary exec-rule opening can use the existing dispatch fallback, but forwarded
-placement returns `OPENING_UNCERTAIN` rather than inventing success or switching
-focus. That non-Lua forwarded path has no live acceptance on this host. Inspect
-the mapped candidate before doing anything further; never blindly relaunch it.
+The Hyprland plugin applies workspace and geometry rules during initial mapping.
+A successful result includes the exact window's placement receipt and sampled
+workspace and geometry. The launcher refuses an already active singleton before
+launch. If a concurrent launch still forwards the request or a mapped window
+lacks a placement receipt, inspect the returned candidate before retrying. Orbit
+leaves mapped candidates in place. An owner-focused candidate returns
+`opened:false` with `candidateReason:owner-input`. Orbit preserves the physical
+pointer position and leaves any subsequent focus changes to the owner and app.
 
 `ORBIT_REQUEST_ID` binds retries to one opening request. After uncertain delivery,
 inspect candidates before retrying. Discovery and opening do not prove signed-in

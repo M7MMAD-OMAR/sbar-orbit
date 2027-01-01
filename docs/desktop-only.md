@@ -50,19 +50,50 @@ Return actual geometry,
 including bounded toolkit adjustments. Newly instantiated workspaces are measured
 against their actual monitor. A snapshot does not prove continuous placement.
 
-Initial bounds belong only to an explicit opening request. Handoff, observation,
-input, rule refresh and handback must not resize, float or center an existing
-window, or copy its dimensions to sibling windows and dialogs. Only new unmapped windows with a verified parent in the controlled
-application may receive initial workspace routing. Uncorrelated top-level
-siblings retain their own workspace; use explicit opening to place new top-level
-agent windows. Once mapped, rule refresh and handback preserve their current workspace
-and geometry, including later owner or toolkit changes. Owner input and explicit
-pause also suppress automatic new-window routing.
+The fresh-launch pre-map protocol requires a registered, prepared ticket and an
+exact process generation in the generated application scope before the helper
+releases the original executable. Static-rule hooks use Hyprland's FIRST_MAP
+phase, because the compositor marks the window mapped before reading its initial
+rules. Later rule refresh never reuses that placement authority.
 
-A launch acknowledgement includes address, stableId and PID bound to its launch
-receipt. Detached wrappers and single-instance forwarding can open a real window
-without retaining that ancestry. Such outcomes remain uncertain; inspect exact
-candidates before retrying. Never substitute another profile to obtain a success.
+The plugin uses native Wayland peer credentials or, on the pinned Hyprland ABI,
+the XRes-derived X11 backend PID. Missing backend identity fails closed. Only the
+first fresh top-level receives requested geometry. Verified parented children,
+including foreign-client portal dialogs, inherit workspace and no-initial-focus
+rules while the exact primary remains on its home workspace. Children retain
+their dimensions. Existing and unrelated top-level windows are not selected by
+class, executable name or shared Xwayland client PID.
+
+Bound placement survives diagnostic expiry and caller teardown, while the exact
+scope and primary lifetime remain valid. Scope replacement, primary unmap or
+destroy, actual owner input to the primary or its exact dialog family, and a
+successful lease handoff retire it. Retention is bounded to 64 launch tickets;
+persistent headless scopes can retain a slot. Receipts remain short-lived and
+prove initial rule assignment, not continuing ownership. Successful opening
+requires an exact address, stableId and PID placement receipt plus sampled actual
+workspace and geometry. Missing receipts and forwarded windows remain candidates;
+Orbit does not correct their position after mapping.
+
+This does not reserve an external singleton atomically. Active servers, ambiguous
+process inventory and unsupported launchers are refused before launch, and the
+helper repeats admission immediately before exec. Unreadable process identity is
+reported as a no-launch capability refusal, not silently treated as unrelated.
+A concurrent singleton starting after the last scan can still receive a forwarded
+request. An owner deliberately displaying the requested workspace after dispatch
+may see the new window there. Later unparented top-level windows, including a main
+window after an unrelated splash, require explicit application-specific handling.
+No fixture proves continuous desktop isolation or immutable connection-generation
+provenance when a process delegates a display socket and its cached PID is reused.
+This is cooperative same-user control, not a hostile-process security boundary.
+
+Initial bounds belong only to an explicit opening request. Handoff, observation,
+input, later rule refresh and handback must not resize, float or center an existing
+window, or copy its dimensions to siblings and dialogs. New windows with a verified
+parent may receive routing only during initial static-rule evaluation. Afterwards,
+workspace and geometry remain the owner's or toolkit's choices. Actual input to
+an exact routed foreign dialog pauses its owning lease without claiming the whole
+portal process. Owner input and explicit pause suppress automatic new-window
+routing. Never substitute another profile to obtain a success.
 
 Explicit handoff selects an original Wayland client by exact window identity and
 requires a prepared native plugin matching current source and running compositor

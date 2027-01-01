@@ -39,7 +39,7 @@ test("native opening deduplicates delivery and allows retry after approval denia
 });
 
 (process.platform === "linux" ? test : test.skip)("opening fixtures bind the window to the launcher and honor protected controls", async () => {
-  const child = Bun.spawn(["/usr/bin/python3", join(import.meta.dir, "native_open_test.py"), "OpenTests", "LaunchIdentityTests"], { stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn(["/usr/bin/python3", join(import.meta.dir, "native_open_test.py"), "OpenTests", "DefensiveAttributionTests", "LaunchIdentityTests"], { stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   expect({ out, code }).toEqual({ out: "", code: 0 });
   expect(err).toContain("OK");

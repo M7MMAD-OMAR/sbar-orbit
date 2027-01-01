@@ -14,24 +14,13 @@ The launch helper records its PID/start identity and uses an owner-lifetime
 application scope. The normal startup environment also carries a unique
 activation token. The plugin observes the actual Wayland activation request and
 binds that token to its surface, without treating it as authorization to focus.
-New windows with launcher ancestry, verified membership of that exact scope, or
-this exact activation correlation can receive bounded floating placement. Pre-existing windows
-are excluded by address and stable ID. A shared registered D-Bus process is a
-weaker identity: another owner action can map a window in the same process.
-That path returns `opened:false`, `attribution:candidate-only`, a candidate and
-`placementChanged:false`. It does not relocate, resize or claim that window.
-Inspect the candidate before an explicit exact handoff. Uncertain delivery is
-never blindly relaunched; reuse the same requestId.
-
-
-Opening requests silent placement, no initial focus and disabled focus-on-activation.
-An existing activation server can activate its application before request
-attribution. Orbit does not dispatch owner refocus or warp the physical pointer
-back. If a new exact candidate already has owner focus, it returns `opened:false`
-with `candidateReason:owner-input`, without post-map placement. Inspect that
-candidate without taking owner input. A focus race after earlier placement
-returns opening uncertainty rather than claiming no placement happened. These
-checks do not prove that arbitrary applications never activate themselves.
+The plugin prepares a placement ticket and binds the helper's exact process
+generation before releasing it to execute the original application. The plugin
+applies initial rules to the first verified top-level in that scope. The worker
+confirms the receipt against the mapped window's identity, workspace and geometry.
+Forwarded windows, shared D-Bus windows and windows with incomplete placement
+evidence remain candidates for inspection. Reuse the same request ID after
+uncertain delivery. See the [desktop opening contract](desktop-only.md).
 
 Native handoff verifies the loaded plugin source and running compositor ABI.
 It grants the selected window's entire Wayland client. The native default permits

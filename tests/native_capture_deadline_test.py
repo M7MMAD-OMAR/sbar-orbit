@@ -1,5 +1,7 @@
 """Owned capture fixtures only. No desktop access, compositor activation or application input."""
 from contextlib import ExitStack
+import base64
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -222,6 +224,36 @@ class ObservationBudgetTests(unittest.TestCase):
         self.clock.advance(0.03)
         native.capture_remaining(deadline)
         return b"pixels", 100, 80
+
+    def geometry_states(self, values):
+        replies = iter(values)
+        self.session.transport = SimpleNamespace(_perform=lambda _request: json.dumps(next(replies)))
+        self.session._geometry = lambda address: native.NativeSession._geometry(self.session, address)
+
+    def test_aligned_shadow_export_keeps_original_dimensions_and_full_pixels(self):
+        state = {"geometry": [25, 25, 900, 650], "captureGeometryAligned": True}
+        self.geometry_states([state, state])
+        self.target["size"] = (900, 650)
+        capture = self.stack.enter_context(patch.object(native, "bounded_capture", return_value=(b"owned-full-png", 1200, 867)))
+        crop = self.stack.enter_context(patch.object(native, "cropped_png"))
+        response = self.observe()
+        self.assertEqual((response["width"], response["height"], response["surfaceWidth"], response["surfaceHeight"]),
+                         (1200, 867, 900, 650))
+        self.assertEqual(base64.b64decode(response["image"]), b"owned-full-png")
+        self.assertEqual(capture.call_args.args[0], ["/usr/bin/grim", "-T", "stable", "-"])
+        crop.assert_not_called()
+
+    def test_export_alignment_change_during_capture_cannot_recrop_old_pixels(self):
+        for before, after in ((False, True), (True, False)):
+            with self.subTest(before=before, after=after):
+                self.geometry_states([{"geometry": [25, 25, 900, 650], "captureGeometryAligned": before},
+                                      {"geometry": [25, 25, 900, 650], "captureGeometryAligned": after}])
+                self.target["size"] = (900, 650)
+                with patch.object(native, "bounded_capture", return_value=(b"owned-pixels", 1200, 867)), \
+                        patch.object(native, "cropped_png") as crop:
+                    with self.assertRaises(native.CaptureUnavailable):
+                        self.observe()
+                    crop.assert_not_called()
 
     def test_initial_frame_and_settle_share_one_deadline_no_failed_read_retry(self):
         self.stack.enter_context(patch.object(native, "bounded_capture", side_effect=self.capture))

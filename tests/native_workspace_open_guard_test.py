@@ -62,11 +62,55 @@ class WorkspaceGuardTests(unittest.TestCase):
                 return json.dumps(json.loads(reply) + [{"address": "0xdef", "stableId": "999", "pid": 999999, "workspace": {"id": 4}}])
             return reply
         self.f.session.transport._exchange = exchange
-        with patch("src.native.owner_open.belongs_to", return_value=False), patch("src.native.owner_open.place_new_window") as move:
+        with patch("src.native.owner_open.belongs_to", return_value=False), patch("src.native.window_placement.place_new_window") as move:
             result = open_application(self.f.session, {"workspace": 4, "argv": ["/usr/bin/true"], "requireEmpty": True})
         self.assertFalse(result["opened"])
         self.assertEqual(result["candidateReason"], "workspace-busy")
         move.assert_not_called()
+        self.assertFalse(result["placementChanged"])
+        self.assertFalse(any(command.startswith(("eval local w=", "dispatch movetoworkspace",
+                                                "dispatch workspace", "dispatch focus", "dispatch movecursor"))
+                             for command in self.f.commands))
+
+    def test_destination_shown_after_launch_is_candidate_without_movement(self):
+        def exchange(command):
+            if command == "j/monitors":
+                return json.dumps([{"name": "test-monitor", "x": 0, "y": 0, "width": 1920, "height": 1080,
+                    "scale": 1, "focused": True, "activeWorkspace": {"id": 4 if self.f.launched else 1},
+                    "reserved": [0, 0, 0, 0]}])
+            return self.original(command)
+        self.f.session.transport._exchange = exchange
+        with patch("src.native.window_placement.place_new_window") as move:
+            result = open_application(self.f.session, {"workspace": 4, "argv": ["/usr/bin/true"], "requireEmpty": True})
+        self.assertFalse(result["opened"])
+        self.assertEqual(result["candidateReason"], "workspace-busy")
+        self.assertFalse(result["placementChanged"])
+        move.assert_not_called()
+        self.assertFalse(any(command.startswith(("eval local w=", "dispatch movetoworkspace",
+                                                "dispatch workspace", "dispatch focus", "dispatch movecursor"))
+                             for command in self.f.commands))
+
+    def test_unknown_post_map_inventory_never_reports_success_or_moves(self):
+        from src.native.session import OpeningDeliveryUncertain
+        reads = 0
+        def exchange(command):
+            nonlocal reads
+            if command == "j/monitors":
+                return json.dumps([{"name": "test-monitor", "x": 0, "y": 0, "width": 1920, "height": 1080,
+                    "scale": 1, "focused": True, "activeWorkspace": {"id": 1}, "reserved": [0, 0, 0, 0]}])
+            if command == "j/clients" and self.f.launched:
+                reads += 1
+                if reads > 1: return "{}"  # attribution succeeds; guarded inventory is unreadable
+            return self.original(command)
+        self.f.session.transport._exchange = exchange
+        with patch("src.native.window_placement.place_new_window") as move:
+            with self.assertRaises(OpeningDeliveryUncertain):
+                open_application(self.f.session, {"workspace": 4, "argv": ["/usr/bin/true"], "requireEmpty": True})
+        self.assertTrue(self.f.launched)
+        move.assert_not_called()
+        self.assertFalse(any(command.startswith(("eval local w=", "dispatch movetoworkspace",
+                                                "dispatch workspace", "dispatch focus", "dispatch movecursor"))
+                             for command in self.f.commands))
 
     def test_empty_guard_is_strict_boolean(self):
         with self.assertRaises(SessionError): validate_open({"workspace": 4, "argv": ["/usr/bin/true"], "requireEmpty": "yes"})

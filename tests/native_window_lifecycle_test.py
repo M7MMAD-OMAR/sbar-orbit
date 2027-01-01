@@ -121,17 +121,26 @@ int main(){
 #include <stdexcept>
 struct W;using PHLWINDOW=std::shared_ptr<W>;
 namespace Math{struct SExpressionVec2{std::string x,y;bool operator==(const SExpressionVec2&)const=default;};}
-namespace Desktop::Rule{struct CWindowRuleApplicator{std::weak_ptr<W>m_window;struct{std::optional<bool>floating,center,noInitialFocus;std::optional<Math::SExpressionVec2>size;std::string workspace;}static_;};}
+namespace Desktop::Types{constexpr int PRIORITY_SET_PROP=3;}
+struct Activation {
+ std::optional<bool> stored;
+ bool hasValue()const{return stored.has_value();}
+ int getPriority()const{return Desktop::Types::PRIORITY_SET_PROP;}
+ bool value()const{return stored.value();}
+ void set(bool v,int){stored=v;}
+ void matchOptional(std::optional<bool> v,int){stored=v;}
+};
+namespace Desktop::Rule{struct CWindowRuleApplicator{Activation activation;auto&focusOnActivate(){return activation;}std::weak_ptr<W>m_window;struct{std::optional<bool>floating,center,noInitialFocus;std::optional<Math::SExpressionVec2>size;std::string workspace;}static_;};}
 struct Surface{void* owner;void* client(){return owner;}};
 template<class T>using SP=std::shared_ptr<T>;using CWLSurfaceResource=Surface;
 using wl_client=void;
 struct Workspace{std::string m_name;const std::string&addressableName()const{return m_name;}};
-struct W{uint64_t m_stableID;bool m_isMapped=true;std::shared_ptr<Workspace>m_workspace;PHLWINDOW ancestor;std::shared_ptr<Surface>surface;
+struct W{uint64_t m_stableID;bool m_isMapped=true,firstMap=false;std::shared_ptr<Workspace>m_workspace;PHLWINDOW ancestor;std::shared_ptr<Surface>surface;
  std::shared_ptr<Desktop::Rule::CWindowRuleApplicator>m_ruleApplicator=std::make_shared<Desktop::Rule::CWindowRuleApplicator>();
  PHLWINDOW parent(){return ancestor;}std::shared_ptr<Surface>resource(){return surface;}
  struct Meta{uint64_t v;uint64_t stableID()const{return v;}};struct Back{PHLWINDOW p;PHLWINDOW parent()const{return p;}bool isX11()const{return false;}};
  Meta metadata()const{return Meta{m_stableID};}Back backend()const{return Back{ancestor};}bool mapped()const{return m_isMapped;}};
-struct SLeasedWindow{std::weak_ptr<W>window;bool createdWhileLeased=false;std::optional<bool>noInitialFocus,originalFloating,originalCenter;std::optional<Math::SExpressionVec2>originalSize;std::string originalWorkspace;};
+struct SLeasedWindow{std::weak_ptr<W>window;bool createdWhileLeased=false;std::optional<bool>focusOnActivate,noInitialFocus,originalFloating,originalCenter;std::optional<Math::SExpressionVec2>originalSize;std::string originalWorkspace;};
 struct SApplicationLease{bool paused=false,ownerInput=false,windowBound=false;std::weak_ptr<W>windowRoot;std::string homeWorkspace="2",homeWorkspaceRule="2 silent";std::optional<Math::SExpressionVec2>newWindowSize=Math::SExpressionVec2{"900","650"};std::map<uint64_t,SLeasedWindow>windows,relatedWindows;std::set<uint64_t>baselineWindows;};
 static SApplicationLease lease;
 static bool ownerInputActive(const SApplicationLease& target){return target.ownerInput;}
@@ -144,26 +153,30 @@ static void recordApplicationFailure(void*,const char*){}
         main=r'''
 int main(){
  auto parent=std::make_shared<W>();parent->m_stableID=1;parent->m_workspace=std::make_shared<Workspace>("2");parent->surface=std::make_shared<Surface>(reinterpret_cast<void*>(1));lease.windows[1]={};
- auto dialog=std::make_shared<W>();dialog->m_stableID=2;dialog->m_isMapped=false;dialog->ancestor=parent;dialog->surface=std::make_shared<Surface>(reinterpret_cast<void*>(2));
- Desktop::Rule::CWindowRuleApplicator rules;rules.m_window=dialog;rules.static_.workspace="1";rules.static_.floating=false;
+ auto dialog=std::make_shared<W>();dialog->m_stableID=2;dialog->m_isMapped=true;dialog->firstMap=true;dialog->ancestor=parent;dialog->surface=std::make_shared<Surface>(reinterpret_cast<void*>(2));
+ auto& rules=*dialog->m_ruleApplicator;rules.activation.stored=true;rules.m_window=dialog;rules.static_.workspace="1";rules.static_.floating=false;
  rules.static_.center=false;rules.static_.size=Math::SExpressionVec2{"420","310"};rules.static_.noInitialFocus=false;
- auto sameClient=std::make_shared<W>();sameClient->m_stableID=41;sameClient->m_isMapped=false;sameClient->surface=parent->surface;
+ auto sameClient=std::make_shared<W>();sameClient->m_stableID=41;sameClient->m_isMapped=true;sameClient->firstMap=true;sameClient->surface=parent->surface;
  // Owner-created windows and portal dialogs stay untouched throughout pause or physical input.
  for(int mode=0;mode<2;++mode){
   lease.paused=mode==0;lease.ownerInput=mode==1;
   for(auto target:{dialog,sameClient}){
-   rules.m_window=target;enforceApplicationRules(&rules);
+   rules.m_window=target;enforceApplicationRules(&rules,rules.m_window.lock()->firstMap);
    if(rules.static_.workspace!="1"||rules.static_.floating!=false||rules.static_.center!=false||rules.static_.size!=Math::SExpressionVec2{"420","310"}||rules.static_.noInitialFocus!=false)return 17;
+   if(rules.activation.stored!=true)return 20;
    if(lease.windows.size()!=1||!lease.relatedWindows.empty()||enrollments||configurations)return 18;
   }
  }
  lease.paused=false;lease.ownerInput=false;rules.m_window=dialog;
- enforceApplicationRules(&rules);
+ enforceApplicationRules(&rules,rules.m_window.lock()->firstMap);
  if(rules.static_.workspace!="2 silent"||rules.static_.floating!=false||rules.static_.noInitialFocus!=true)return 1;
  if(lease.windows.size()!=1||lease.windows.contains(2)||lease.relatedWindows.size()!=1||enrollments||configurations)return 2;
  if(lease.relatedWindows.at(2).originalWorkspace!="1")return 3;
- dialog->m_isMapped=true;rules.static_.workspace="5";rules.static_.floating=false;rules.static_.center=false;
- rules.static_.size=Math::SExpressionVec2{"420","310"};enforceApplicationRules(&rules);
+ if(rules.activation.stored!=false||lease.relatedWindows.at(2).focusOnActivate!=true)return 21;
+ enforceApplicationRules(&rules,true);
+ if(lease.relatedWindows.at(2).focusOnActivate!=true)return 22;
+ dialog->m_isMapped=true;dialog->firstMap=false;rules.static_.workspace="5";rules.static_.floating=false;rules.static_.center=false;
+ rules.static_.size=Math::SExpressionVec2{"420","310"};enforceApplicationRules(&rules,rules.m_window.lock()->firstMap);
  if(lease.relatedWindows.at(2).originalWorkspace!="1"||rules.static_.workspace!="5"||rules.static_.floating!=false||rules.static_.center!=false||rules.static_.size!=Math::SExpressionVec2{"420","310"})return 4;
  lease.paused=true;if(relatedApplicationLease(dialog))return 5;lease.paused=false;
  lease.baselineWindows.insert(2);if(relatedApplicationLease(dialog))return 6;lease.baselineWindows.clear();
@@ -176,18 +189,18 @@ int main(){
  auto ownerParent=std::make_shared<W>();ownerParent->m_stableID=10;ownerParent->surface=std::make_shared<Surface>(reinterpret_cast<void*>(3));
  auto ownerDialog=std::make_shared<W>();ownerDialog->m_stableID=11;ownerDialog->surface=parent->surface;ownerDialog->ancestor=ownerParent;
  rules.m_window=ownerDialog;rules.static_.workspace="4";rules.static_.noInitialFocus=false;rules.static_.floating=false;
- enforceApplicationRules(&rules);
+ enforceApplicationRules(&rules,rules.m_window.lock()->firstMap);
  if(rules.static_.workspace!="4"||rules.static_.noInitialFocus!=false||rules.static_.floating!=false||lease.windows.contains(11)||enrollments||configurations)return 11;
  // The selected dialog's own transient children still belong to its family.
- ownerDialog->ancestor=parent;ownerDialog->m_isMapped=false;enforceApplicationRules(&rules);
+ ownerDialog->ancestor=parent;ownerDialog->m_isMapped=true;ownerDialog->firstMap=true;enforceApplicationRules(&rules,rules.m_window.lock()->firstMap);
  if(rules.static_.workspace!="2 silent"||!lease.windows.contains(11)||enrollments!=1||configurations!=1||rules.static_.floating!=false)return 12;
  // Rechecking a mapped new sibling preserves later toolkit and owner geometry/workspace.
- ownerDialog->m_isMapped=true;rules.static_.workspace="special:owner";rules.static_.floating=false;
- rules.static_.center=false;rules.static_.size=Math::SExpressionVec2{"510","390"};enforceApplicationRules(&rules);
+ ownerDialog->m_isMapped=true;ownerDialog->firstMap=false;rules.static_.workspace="special:owner";rules.static_.floating=false;
+ rules.static_.center=false;rules.static_.size=Math::SExpressionVec2{"510","390"};enforceApplicationRules(&rules,rules.m_window.lock()->firstMap);
  if(rules.static_.workspace!="special:owner"||rules.static_.floating!=false||rules.static_.center!=false||rules.static_.size!=Math::SExpressionVec2{"510","390"})return 14;
  // A late-observed already mapped sibling is enrolled without changing its workspace rule.
  auto late=std::make_shared<W>();late->m_stableID=31;late->surface=parent->surface;late->ancestor=parent;
- rules.m_window=late;rules.static_.workspace="special:late";enforceApplicationRules(&rules);
+ rules.m_window=late;rules.static_.workspace="special:late";enforceApplicationRules(&rules,rules.m_window.lock()->firstMap);
  if(rules.static_.workspace!="special:late"||lease.windows.at(31).createdWhileLeased)return 15;
  // Taking one dialog must not restore another parent's placement in that service.
  auto otherDialog=std::make_shared<W>();otherDialog->m_stableID=21;otherDialog->surface=dialog->surface;
@@ -197,14 +210,19 @@ int main(){
  SApplicationLease selected;selected.windowBound=true;selected.windowRoot=dialog;
  dialog->m_ruleApplicator->static_.workspace="special:owner";
  dialog->m_ruleApplicator->static_.floating=false;dialog->m_ruleApplicator->static_.size=Math::SExpressionVec2{"360","270"};
+ auto& retained=selected.windows[2];retained.window=dialog;retained.focusOnActivate=false;retained.noInitialFocus=true;
  restoreRelatedWindows(lease,reinterpret_cast<void*>(2),&selected);
+ if(rules.activation.stored!=true||retained.focusOnActivate!=true||retained.noInitialFocus!=false)return 23;
+ if(otherDialog->m_ruleApplicator->activation.stored.has_value())return 24;
  if(lease.relatedWindows.contains(2)||!lease.relatedWindows.contains(21)||otherDialog->m_ruleApplicator->static_.workspace!="6 silent")return 13;
+ restoreRelatedWindows(lease);
+ if(otherDialog->m_ruleApplicator->activation.stored.has_value())return 25;
  if(dialog->m_ruleApplicator->static_.workspace!="special:owner"||dialog->m_ruleApplicator->static_.floating!=false||dialog->m_ruleApplicator->static_.size!=Math::SExpressionVec2{"360","270"})return 16;
  // A delayed owner-created top-level sibling has no causal parent after idle.
  lease.windowBound=false;lease.paused=false;lease.ownerInput=false;
  rules.m_window=sameClient;rules.static_.workspace="special:owner-idle";
  rules.static_.floating=false;rules.static_.center=false;rules.static_.size=Math::SExpressionVec2{"470","330"};
- enforceApplicationRules(&rules);
+ enforceApplicationRules(&rules,rules.m_window.lock()->firstMap);
  if(rules.static_.workspace!="special:owner-idle"||rules.static_.floating!=false||rules.static_.center!=false||rules.static_.size!=Math::SExpressionVec2{"470","330"}||lease.windows.at(41).createdWhileLeased)return 19;
 }
 '''

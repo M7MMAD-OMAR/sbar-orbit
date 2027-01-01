@@ -15,8 +15,8 @@ from .lease import process_identity
 from .session import SessionError, OpeningDeliveryUncertain
 from .window_geometry import window_size, placement, measured_window
 from .launch_identity import BUS_NAME, OriginalLaunchScope, registered_client
-from .window_placement import PlacementUnavailable, place_new_window
 from .opening_identity import opening_identity
+from .opening_admission import require_direct_launch
 from .opening_evidence import ConstraintSampleChanged, existing_processes, forwarding_proven, native_constraints, minimum_outcome
 
 
@@ -190,9 +190,12 @@ def open_application(session, value):
             clients = json.loads(session.transport._exchange("j/clients"))
             baseline = {(window["address"], window.get("stableId")) for window in clients}
             preexisting = existing_processes(clients, existing)
+            require_direct_launch(value["argv"][0], existing)
+            activation.prepare(value["workspace"], fitted)
+            gate = directory / ("release-" + token)
             with spec.open("x") as stream:
                 os.chmod(spec, 0o600)
-                json.dump({"argv": value["argv"], "scope": unit, "activationToken": token, "receipt": str(receipt), "expires": time.time() + 15, **({"cwd": value["cwd"]} if "cwd" in value else {})}, stream)
+                json.dump({"argv": value["argv"], "scope": unit, "activationToken": token, "receipt": str(receipt), "gate": str(gate), "expires": time.time() + 15, **({"busName": value["busName"]} if "busName" in value else {}), **({"cwd": value["cwd"]} if "cwd" in value else {})}, stream)
             helper = Path(__file__).with_name("owner_open_helper.py")
             command = shlex.join(["/usr/bin/python3", str(helper), str(spec)])
             rules = f"[workspace {value['workspace']} silent; float; size {fitted['width']} {fitted['height']}; center; no_initial_focus on; focus_on_activate off]"
@@ -215,9 +218,9 @@ def open_application(session, value):
                 raise SessionError("Application opening was not acknowledged: " + response.strip()[:160])
             bus_client = existing
             next_bus_lookup = 0
-            positioned = set()
             map_first_seen = {}
             candidate_first_seen = {}
+            released = False
             # Cold original applications can need more than thirty seconds to map.
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
@@ -226,6 +229,23 @@ def open_application(session, value):
                     if (not isinstance(root, list) or len(root) != 2
                             or any(type(number) is not int or number <= 0 for number in root)):
                         raise SessionError("Invalid application launch receipt")
+                    if not released:
+                        temporary_gate = gate.with_name(gate.name + ".writing")
+                        try:
+                            activation.bind(root, unit)
+                            with temporary_gate.open("x") as stream:
+                                os.fchmod(stream.fileno(), 0o600)
+                                stream.write(token)
+                                stream.flush()
+                                os.fsync(stream.fileno())
+                            os.rename(temporary_gate, gate)
+                        except BaseException:
+                            # Revoke only this unreleased helper, never signal or
+                            # close owner applications or their launch scope.
+                            spec.unlink(missing_ok=True)
+                            temporary_gate.unlink(missing_ok=True)
+                            raise
+                        released = True
                     if value.get("busName") and bus_client is None and time.monotonic() >= next_bus_lookup:
                         bus_client = registered_client(value["busName"])
                         next_bus_lookup = time.monotonic() + 0.25
@@ -270,7 +290,8 @@ def open_application(session, value):
                     if matches:
                         window = matches[0]
                         if (not re.fullmatch(r"0x[0-9a-f]{1,16}", str(window.get("address")))
-                                or not re.fullmatch(r"[0-9a-f]{1,16}", str(window.get("stableId")))):
+                                or not re.fullmatch(r"[0-9a-f]{1,16}", str(window.get("stableId")))
+                                or type(window.get("pid")) is not int or window["pid"] <= 0):
                             raise SessionError("Opened application has no stable compositor window identity")
                         if evidence[window["address"]] == "registered-dbus-client":
                             identity = (window["address"], window["stableId"])
@@ -291,8 +312,6 @@ def open_application(session, value):
                         # Focus is owner-visible state, regardless of mapping age or pointer motion.
                         # Keyboard selection with a stationary pointer is not safe automatic-map focus.
                         if focused:
-                            if identity in positioned:
-                                raise OpeningDeliveryUncertain("Opening delivery is uncertain: owner input reached the candidate after post-map placement. Inspect its current state without relaunching or refocusing")
                             return candidate_result(window, value, evidence[window["address"]], reason="owner-input",
                                                     launcher_root=root, ancestry_proven=evidence[window["address"]] == "launch-ancestry",
                                                     placement_request=fitted, sampled_at_ms=sampled_at_ms)
@@ -303,21 +322,23 @@ def open_application(session, value):
                             # replaying launch or placement after a lost reply.
                             time.sleep(0.05)
                             continue
-                        if evidence[window["address"]] != "launch-ancestry" and identity not in positioned:
-                            if value.get("requireEmpty"):
-                                destination = workspace_inventory(session.transport, exclude=(window["address"], window["stableId"], window["pid"]))
-                                if value["workspace"] in destination["occupied"] or value["workspace"] in destination["shown"]:
-                                    return candidate_result(window, value, evidence[window["address"]],
-                                        reason="workspace-busy", launcher_root=root, placement_request=fitted, sampled_at_ms=sampled_at_ms)
-                            try:
-                                place_new_window(session.transport, window, value["workspace"], fitted, allow_active=False)
-                            except PlacementUnavailable:
+                        if value.get("requireEmpty"):
+                            # Inventory is read-only. A pre-map receipt cannot reserve
+                            # an empty destination against later owner activity.
+                            destination = workspace_inventory(session.transport,
+                                exclude=(window["address"], window["stableId"], window["pid"]))
+                            if value["workspace"] in destination["occupied"] or value["workspace"] in destination["shown"]:
                                 return candidate_result(window, value, evidence[window["address"]],
-                                    reason="placement-unavailable", launcher_root=root,
+                                    reason="workspace-busy", launcher_root=root,
+                                    ancestry_proven=evidence[window["address"]] == "launch-ancestry",
                                     placement_request=fitted, sampled_at_ms=sampled_at_ms, forwarded=forwarded)
-                            positioned.add(identity)
-                            time.sleep(0.05)
-                            continue
+                        # Attribution is not proof that request-local rules protected the
+                        # surface before mapping. Never correct a mapped candidate.
+                        if forwarded or (window["address"], window["stableId"], window.get("pid")) not in activation.placed:
+                            return candidate_result(window, value, evidence[window["address"]],
+                                reason="pre-map-placement-unconfirmed", launcher_root=root,
+                                ancestry_proven=evidence[window["address"]] == "launch-ancestry",
+                                placement_request=fitted, sampled_at_ms=sampled_at_ms, forwarded=forwarded)
                         if window.get("workspace", {}).get("id") != value["workspace"]:
                             raise SessionError("Application did not open on the requested workspace")
                         # A newly instantiated workspace may be bound to another monitor.
@@ -338,7 +359,8 @@ def open_application(session, value):
                             # original deadline, without replaying any mutation.
                             time.sleep(0.05)
                             continue
-                        return {**adjustment, "openingStatus": "forwarded" if forwarded else "opened",
+                        return {**adjustment, "openingStatus": "opened",
+                                "placementEvidence": "plugin-pre-map-receipt",
                                 "openingOutcome": opening_outcome(window, value["window"], launcher_root=root,
                                     ancestry_proven=evidence[window["address"]] == "launch-ancestry",
                                     placement_request=fitted, sampled_at_ms=sampled_at_ms,

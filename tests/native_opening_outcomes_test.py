@@ -1,5 +1,4 @@
 """Pure metadata and owned fake-launch fixtures, never an application or desktop session."""
-from contextlib import contextmanager
 import copy
 import json
 from pathlib import Path
@@ -142,12 +141,18 @@ class OutcomeTests(unittest.TestCase):
 
 
 class FakeOpening:
-    """All compositor replies and launch receipts are owned in-memory/file fixtures."""
+    """Owned post-admission outcome fixtures, not public forwarding admission.
+
+    Admission is mocked separately: fake executables and server races exercise
+    defensive outcome attribution only. Actual admission and pre-map protection
+    have independent tests; these replies cannot establish desktop isolation.
+    """
     def __init__(self, directory, proof="launch-ancestry", pid=303, existing=False, owner_input=False,
-                 forwarded=False, minimum=None, requested=None, placement_unavailable=False):
+                 forwarded=False, minimum=None, requested=None, placement_unavailable=False, receipt=True):
         self.directory = Path(directory)
         self.proof, self.pid, self.existing, self.owner_input = proof, pid, existing, owner_input
         self.forwarded, self.minimum = forwarded, minimum
+        self.receipt = receipt
         self.requested = REQUESTED if requested is None else requested
         self.placement_unavailable = placement_unavailable
         self.launched = False
@@ -161,12 +166,27 @@ class FakeOpening:
         self.clock += 0.6
         return self.clock
 
-    @contextmanager
-    def identity(self, transport, token):
-        yield SimpleNamespace(windows=lambda: {("0xabc", "123")} if self.launched and self.proof == "activation-token" else set())
-
     def exchange(self, command):
         self.commands.append(command)
+        if command.startswith("ghost-opening "):
+            _, operation, token, *arguments = command.split()
+            if operation == "prepare":
+                if len(arguments) != 3 or arguments[0] != "4":
+                    raise AssertionError("Invalid owned pre-map preparation")
+                return "ok pre-map-fresh-v1"
+            if operation == "bind":
+                if arguments != [str(ROOT[0]), str(ROOT[1]), "orbit-open-" + token + ".scope"]:
+                    raise AssertionError("Invalid owned helper binding")
+                return "ok"
+            if operation == "info":
+                return json.dumps({"schema": 1, "token": token, "ambiguous": False,
+                    "placed": [{"address": "0xabc", "stableId": "123", "pid": self.pid}]
+                    if self.launched and self.receipt and not self.forwarded else [],
+                    "windows": [{"address": "0xabc", "stableId": "123"}]
+                    if self.launched and self.proof == "activation-token" else []})
+            if operation in ("register", "forget") and not arguments:
+                return "ok"
+            raise AssertionError("Unexpected owned opening protocol operation")
         if command.startswith("ghost-window-constraints "):
             return "unknown request" if self.minimum is None else json.dumps({"schema": 1,
                 "address": "0xabc", "stableId": "123", "pid": self.pid, "size": [640, 480],
@@ -192,14 +212,14 @@ class FakeOpening:
         def place(*args, **kwargs):
             self.placements.append((args, kwargs))
             if self.placement_unavailable:
-                raise owner_open.PlacementUnavailable("Owned pre-mutation refusal")
+                raise AssertionError("Owned pre-mutation refusal")
         registered = SimpleNamespace(process=(700, 800), verify=lambda: True) if self.proof == "registered-dbus-client" else None
         with patch.object(owner_open, "require_budget"), patch.object(owner_open.shutil, "which", return_value="/owned/registered-app"), \
-                patch.object(owner_open, "opening_identity", self.identity), patch.object(owner_open, "registered_client", return_value=registered), \
+                patch.object(owner_open, "require_direct_launch"), patch.object(owner_open, "registered_client", return_value=registered), \
                 patch.object(owner_open, "belongs_to", side_effect=lambda pid, root: self.proof == "launch-ancestry" or self.proof == "registered-dbus-client" and tuple(root) == (700, 800)), \
                 patch.object(opening_evidence, "process_identity", side_effect=lambda pid: None if pid == 101 and self.forwarded and self.launched else (pid, 404)), \
                 patch.object(owner_open.OriginalLaunchScope, "contains", return_value=self.proof == "launch-scope"), \
-                patch.object(owner_open, "place_new_window", side_effect=place), \
+                patch("src.native.window_placement.place_new_window", side_effect=place), \
                 patch.object(owner_open.time, "monotonic", self.monotonic), patch.object(owner_open.time, "sleep"), \
                 patch.object(owner_open.time, "time_ns", return_value=123456000000):
             return owner_open.open_application(self.session, {"workspace": 4, "argv": ["/owned/registered-app"],
@@ -207,6 +227,7 @@ class FakeOpening:
 
 
 class OpeningIntegrationTests(unittest.TestCase):
+    """Defensive post-admission outcomes; no claim that forwarding is admitted."""
     def run_fixture(self, **kwargs):
         with tempfile.TemporaryDirectory(prefix="orbit-opening-outcome-fixture-") as directory:
             fixture = FakeOpening(directory, **kwargs)
@@ -235,7 +256,15 @@ class OpeningIntegrationTests(unittest.TestCase):
                 self.assertEqual(result["identityEvidence"], proof)
                 self.assertEqual(result["openingOutcome"]["process"]["relation"], "unknown")
                 self.assertEqual(result["openingOutcome"]["process"]["forwarded"], "unknown")
-                self.assertEqual(len(fixture.placements), 1)
+                self.assertEqual(fixture.placements, [])
+
+    def test_all_attribution_paths_without_receipt_remain_candidates(self):
+        for proof in ("launch-ancestry", "activation-token", "launch-scope"):
+            with self.subTest(proof=proof):
+                result, fixture = self.run_fixture(proof=proof, receipt=False)
+                self.assertFalse(result["opened"])
+                self.assertEqual(result["candidateReason"], "pre-map-placement-unconfirmed")
+                self.assertEqual(fixture.placements, [])
 
     def test_existing_activation_target_remains_unmodified_candidate_only(self):
         result, fixture = self.run_fixture(proof="activation-token", existing=True)
@@ -261,21 +290,21 @@ class OpeningIntegrationTests(unittest.TestCase):
 
     def test_new_surface_in_preexisting_process_after_launcher_exit_is_explicitly_forwarded(self):
         result, fixture = self.run_fixture(proof="activation-token", forwarded=True)
-        self.assertTrue(result["opened"])
+        self.assertFalse(result["opened"])
         self.assertEqual(result["openingStatus"], "forwarded")
         self.assertIs(result["openingOutcome"]["process"]["forwarded"], True)
         self.assertEqual(result["openingOutcome"]["process"]["relation"], "pre-existing")
-        self.assertEqual(len(fixture.placements), 1)
+        self.assertEqual(fixture.placements, [])
 
     def test_proven_forwarding_survives_unsupported_atomic_placement_without_claiming_placement(self):
         result, fixture = self.run_fixture(proof="activation-token", forwarded=True, placement_unavailable=True)
         self.assertFalse(result["opened"])
         self.assertEqual(result["openingStatus"], "forwarded")
-        self.assertEqual(result["candidateReason"], "placement-unavailable")
+        self.assertEqual(result["candidateReason"], "pre-map-placement-unconfirmed")
         self.assertFalse(result["placementChanged"])
         self.assertIs(result["openingOutcome"]["process"]["forwarded"], True)
         self.assertEqual(result["candidate"]["stableId"], "123")
-        self.assertEqual(len(fixture.placements), 1)
+        self.assertEqual(fixture.placements, [])
 
     def test_native_minimum_metadata_is_wired_into_success_without_altering_geometry(self):
         result, _ = self.run_fixture(minimum=[600, 400])

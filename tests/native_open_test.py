@@ -22,8 +22,16 @@ from src.native.owner_open_helper import main as helper_main
 from src.native.launch_identity import registered_client, OriginalLaunchScope, RegisteredClient
 
 
-class OpenTests(unittest.TestCase):
+class OpenFixture(unittest.TestCase):
     def setUp(self):
+        # Admission is tested independently against owned proc fixtures. These
+        # post-admission fixtures never inspect unrelated desktop processes.
+        admission = patch("src.native.owner_open.require_direct_launch")
+        self.admission = admission.start()
+        self.addCleanup(admission.stop)
+        helper_admission = patch("src.native.owner_open_helper.require_direct_launch")
+        helper_admission.start()
+        self.addCleanup(helper_admission.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
@@ -33,6 +41,7 @@ class OpenTests(unittest.TestCase):
         self.commands = []
         self.launched = False
         self.activation = False
+        self.premap_receipt = True
         self.cursor = [100, 100]
         self.pid = os.getpid()
         self.workspace = 4
@@ -47,8 +56,11 @@ class OpenTests(unittest.TestCase):
         if command.startswith("ghost-window-constraints "):
             return "unknown request"
         if command.startswith("ghost-opening "):
-            _, operation, token = command.split()
+            _, operation, token, *arguments = command.split()
+            if operation == "prepare":
+                return "ok pre-map-fresh-v1"
             return json.dumps({"schema": 1, "token": token, "ambiguous": False,
+                "placed": [{"address": "0xabc", "stableId": "123", "pid": self.pid}] if self.premap_receipt and self.launched and not self.xwayland else [],
                 "windows": [{"address": "0xabc", "stableId": "123"}] if self.activation and self.launched else []}) if operation == "info" else "ok"
         if command == "j/clients":
             return json.dumps([{"address": "0xabc", "stableId": "123", "pid": self.pid,
@@ -71,11 +83,14 @@ class OpenTests(unittest.TestCase):
             raise AssertionError("Expected the native Lua launch command")
         launch = json.loads(match[1])
         spec = json.loads(Path(shlex.split(launch)[-1]).read_text())
+        self.spec = spec
         self.arguments = spec["argv"]
         Path(spec["receipt"]).write_text(json.dumps(process_identity(os.getpid())))
         self.launched = True
         return "ok"
 
+
+class OpenTests(OpenFixture):
     def test_protected_denial_precedes_dispatch(self):
         with self.assertRaises(ControlError):
             open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
@@ -92,6 +107,27 @@ class OpenTests(unittest.TestCase):
         self.assertEqual(result["address"], "0xabc")
         self.assertEqual(result["applicationLifetime"], "owner")
         self.assertIn("explicit native handoff", result["handoff"])
+
+    def test_receipt_requires_exact_address_stable_id_and_pid(self):
+        self.control.configure(mode="full")
+        original = self.exchange
+        for field, wrong in (("address", "0xdef"), ("stableId", "456"), ("pid", self.pid + 1)):
+            with self.subTest(field=field):
+                self.launched = False
+                self.commands.clear()
+                def exchange(command):
+                    reply = original(command)
+                    if command.startswith("ghost-opening info"):
+                        value = json.loads(reply)
+                        value["placed"][0][field] = wrong
+                        return json.dumps(value)
+                    return reply
+                self.session.transport._exchange = exchange
+                result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
+                self.assertFalse(result["opened"])
+                self.assertEqual(result["candidateReason"], "pre-map-placement-unconfirmed")
+                self.assertFalse(result["placementChanged"])
+                self.assertFalse(any(command.startswith("eval local w=") for command in self.commands))
 
     def test_default_open_is_floating_and_verified(self):
         self.control.configure(mode="full")
@@ -120,18 +156,6 @@ class OpenTests(unittest.TestCase):
         self.assertEqual(result["requestedWindow"]["height"], 600)
         self.assertEqual(result["windowAdjustment"]["reason"], "observed-size-difference")
 
-    def test_new_window_from_verified_registered_dbus_client_is_acknowledged(self):
-        self.control.configure(mode="full")
-        self.workspace = 3
-        registered = SimpleNamespace(process=(os.getpid(), process_identity(os.getpid())[1]), verify=lambda: True)
-        with patch("src.native.owner_open.registered_client", return_value=registered, create=True), \
-                patch("src.native.owner_open.belongs_to", side_effect=lambda pid, root: root == registered.process):
-            result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"], "busName": "org.example.Editor"})
-        self.assertEqual(result["identityEvidence"], "registered-dbus-client")
-        self.assertFalse(result["opened"])
-        self.assertEqual(result["candidate"]["workspace"], 3)
-        self.assertEqual(result["candidate"]["address"], "0xabc")
-        self.assertFalse(any(command.startswith("eval local w=") for command in self.commands))
 
     def test_dbus_activated_service_created_after_launch_is_attributed(self):
         self.control.configure(mode="full")
@@ -144,32 +168,7 @@ class OpenTests(unittest.TestCase):
         self.assertFalse(result["opened"])
         self.assertEqual(result["candidate"]["workspace"],3)
 
-    def test_forwarded_window_requires_the_exact_activation_request_before_placement(self):
-        self.control.configure(mode="full")
-        self.workspace = 3
-        self.activation = True
-        registered = SimpleNamespace(process=(os.getpid(), process_identity(os.getpid())[1]), verify=lambda: True)
-        with patch("src.native.owner_open.registered_client", return_value=registered), \
-                patch("src.native.owner_open.belongs_to", side_effect=lambda pid, root: root == registered.process):
-            result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"], "busName": "org.example.Editor"})
-        self.assertTrue(result["opened"])
-        self.assertEqual(result["identityEvidence"], "activation-token")
-        self.assertEqual(result["workspace"], 4)
 
-    def test_activation_of_preexisting_window_returns_unmodified_existing_candidate(self):
-        self.control.configure(mode="full")
-        self.activation = True
-        original = self.exchange
-        window = {"address": "0xabc", "stableId": "123", "pid": os.getpid(), "workspace": {"id": 3}}
-        self.session.transport._exchange = lambda command: json.dumps([window]) if command == "j/clients" else original(command)
-        with patch("src.native.owner_open.time.monotonic", side_effect=[0, 1, 61]), patch("src.native.owner_open.time.sleep"):
-            result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
-        self.assertFalse(result["opened"])
-        self.assertTrue(result["reusedExisting"])
-        self.assertEqual(result["identityEvidence"], "activation-token")
-        self.assertFalse(result["placementChanged"])
-        self.assertEqual(result["candidate"]["workspace"], 3)
-        self.assertFalse(any(command.startswith("eval local w=") for command in self.commands))
 
     def test_activation_snapshot_timeout_retries_only_the_read_without_relaunch(self):
         self.control.configure(mode="full")
@@ -214,24 +213,6 @@ class OpenTests(unittest.TestCase):
             result=open_application(self.session,{"workspace":4,"argv":["/usr/bin/true"]})
         self.assertEqual(result["stableId"],"123")
 
-    def test_forwarded_window_uses_only_silent_placement_under_unrelated_owner_focus(self):
-        self.control.configure(mode="full")
-        self.workspace=3
-        owner={"address":"0xdef","stableId":"456","pid":1,"workspace":{"id":4}}
-        original=self.session.transport._exchange
-        def exchange(command):
-            if command=="j/activewindow": return json.dumps(owner)
-            if command=="j/clients": return json.dumps([owner,*json.loads(original(command))])
-            return original(command)
-        self.session.transport._exchange=exchange
-        with patch("src.native.owner_open.registered_client", return_value=None), \
-                patch("src.native.owner_open.belongs_to", return_value=False), \
-                patch("src.native.owner_open.OriginalLaunchScope.contains", side_effect=lambda pid: pid == os.getpid()):
-            open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
-        placed=next(command for command in self.commands if command.startswith("eval local w="))
-        self.assertIn("Opening target is receiving owner input", placed)
-        self.assertNotIn("hl.dsp.focus", placed)
-        self.assertNotIn("cursor.move", placed)
 
     def test_new_active_launch_bound_candidate_is_returned_without_placement(self):
         # Neither map-time focus nor keyboard focus with an unmoved pointer permits placement.
@@ -277,27 +258,31 @@ class OpenTests(unittest.TestCase):
         self.assertEqual(result["candidateReason"], "owner-input")
         self.assertFalse(any(command.startswith("eval local w=") for command in self.commands))
 
-    def test_forwarded_window_focused_by_mapping_alone_is_returned_without_placement(self):
-        # Even immediate mapping focus with no pointer movement is never an active-move exemption.
+
+    def test_scope_candidate_without_receipt_is_never_corrected_then_focused(self):
         self.control.configure(mode="full")
         self.workspace = 3
         original = self.exchange
+        placed = False
         def exchange(command):
-            if command == "j/activewindow" and self.launched:
+            nonlocal placed
+            if command.startswith("eval local w="):
+                placed = True
+            if command == "j/activewindow" and placed:
                 return json.dumps(json.loads(original("j/clients"))[0])
             return original(command)
         self.session.transport._exchange = exchange
         with patch("src.native.owner_open.belongs_to", return_value=False), \
                 patch("src.native.owner_open.OriginalLaunchScope.contains", return_value=True), \
                 patch("src.native.owner_open.time.sleep"):
+            self.premap_receipt = False
             result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
-        placed = [command for command in self.commands if command.startswith("eval local w=")]
-        self.assertEqual(placed, [])
         self.assertFalse(result["opened"])
         self.assertFalse(result["placementChanged"])
-        self.assertEqual(result["candidateReason"], "owner-input")
+        self.assertEqual(result["candidateReason"], "pre-map-placement-unconfirmed")
+        self.assertFalse(placed)
 
-    def test_stationary_pointer_focus_after_prior_unfocused_placement_is_uncertain(self):
+    def test_scope_candidate_cannot_trigger_post_map_placement(self):
         self.control.configure(mode="full")
         self.workspace = 3
         original = self.exchange
@@ -313,28 +298,13 @@ class OpenTests(unittest.TestCase):
         with patch("src.native.owner_open.belongs_to", return_value=False), \
                 patch("src.native.owner_open.OriginalLaunchScope.contains", return_value=True), \
                 patch("src.native.owner_open.time.sleep"):
-            with self.assertRaisesRegex(OpeningDeliveryUncertain, "placement"):
-                open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
-
-    def test_owner_focus_after_post_map_placement_is_uncertain_not_unmodified(self):
-        self.control.configure(mode="full")
-        self.workspace = 3
-        original = self.exchange
-        placed = False
-        def exchange(command):
-            nonlocal placed
-            if command.startswith("eval local w="):
-                placed = True
-            if command == "j/activewindow" and placed:
-                return json.dumps(json.loads(original("j/clients"))[0])
-            return original(command)
-        self.session.transport._exchange = exchange
-        with patch("src.native.owner_open.belongs_to", return_value=False), \
-                patch("src.native.owner_open.OriginalLaunchScope.contains", return_value=True), \
-                patch("src.native.owner_open.time.sleep"):
-            with self.assertRaisesRegex(OpeningDeliveryUncertain, "placement"):
-                open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
-        self.assertEqual(sum(command.startswith("eval local w=") for command in self.commands), 1)
+            self.premap_receipt = False
+            result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
+        self.assertFalse(result["opened"])
+        self.assertFalse(result["placementChanged"])
+        self.assertEqual(result["candidateReason"], "pre-map-placement-unconfirmed")
+        self.assertFalse(placed)
+        self.assertEqual(sum(command.startswith("eval local w=") for command in self.commands), 0)
 
 
     def test_cold_toolkit_startup_after_twelve_seconds_is_still_observed(self):
@@ -398,13 +368,31 @@ class OpenTests(unittest.TestCase):
             with self.assertRaisesRegex(SessionError, "uncertain"):
                 open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
 
-    def test_xwayland_original_opening_does_not_require_wayland_input_handoff(self):
+    def test_xwayland_without_plugin_premap_receipt_remains_candidate(self):
         self.control.configure(mode="full")
         self.xwayland = True
         result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
+        self.assertFalse(result["opened"])
+        self.assertEqual(result["candidateReason"], "pre-map-placement-unconfirmed")
+        self.assertFalse(result["placementChanged"])
+
+    def test_xwayland_with_exact_plugin_receipt_can_succeed(self):
+        self.control.configure(mode="full")
+        self.xwayland = True
+        original = self.exchange
+        def exchange(command):
+            reply = original(command)
+            if command.startswith("ghost-opening info"):
+                value = json.loads(reply)
+                value["placed"] = [{"address": "0xabc", "stableId": "123", "pid": self.pid}]
+                return json.dumps(value)
+            return reply
+        self.session.transport._exchange = exchange
+        result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
         self.assertTrue(result["opened"])
         self.assertEqual(result["windowProtocol"], "xwayland")
-        self.assertIn("explicit native handoff", result["handoff"])
+        self.assertEqual(result["placementEvidence"], "plugin-pre-map-receipt")
+        self.assertFalse(any(command.startswith("eval local w=") for command in self.commands))
 
     def test_wrong_workspace_refuses_identity(self):
         self.control.configure(mode="full")
@@ -453,6 +441,97 @@ class OpenTests(unittest.TestCase):
                       {"workspace": 4, "argv": ["true"], "mode": "full"}]:
             with self.assertRaises(SessionError):
                 validate_open(value)
+
+
+class DefensiveAttributionTests(OpenFixture):
+    """Admission is bypassed only to exercise defensive attribution races.
+
+    These are not supported public forwarding launches. A server can appear
+    after admission; its windows must still preserve owner input and ownership.
+    """
+    def test_new_window_from_verified_registered_dbus_client_is_acknowledged(self):
+        self.control.configure(mode="full")
+        self.workspace = 3
+        registered = SimpleNamespace(process=(os.getpid(), process_identity(os.getpid())[1]), verify=lambda: True)
+        with patch("src.native.owner_open.registered_client", return_value=registered, create=True), \
+                patch("src.native.owner_open.belongs_to", side_effect=lambda pid, root: root == registered.process):
+            result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"], "busName": "org.example.Editor"})
+        self.assertEqual(result["identityEvidence"], "registered-dbus-client")
+        self.assertFalse(result["opened"])
+        self.assertEqual(result["candidate"]["workspace"], 3)
+        self.assertEqual(result["candidate"]["address"], "0xabc")
+        self.assertFalse(any(command.startswith("eval local w=") for command in self.commands))
+
+
+    def test_forwarded_window_with_activation_but_no_receipt_is_candidate_only(self):
+        self.control.configure(mode="full")
+        self.workspace = 3
+        self.activation = True
+        self.premap_receipt = False
+        registered = SimpleNamespace(process=(os.getpid(), process_identity(os.getpid())[1]), verify=lambda: True)
+        with patch("src.native.owner_open.registered_client", return_value=registered), \
+                patch("src.native.owner_open.belongs_to", side_effect=lambda pid, root: root == registered.process):
+            result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"], "busName": "org.example.Editor"})
+        self.assertFalse(result["opened"])
+        self.assertEqual(result["identityEvidence"], "activation-token")
+        self.assertEqual(result["candidate"]["workspace"], 3)
+        self.assertFalse(any(command.startswith("eval local w=") for command in self.commands))
+
+
+    def test_activation_of_preexisting_window_returns_unmodified_existing_candidate(self):
+        self.control.configure(mode="full")
+        self.activation = True
+        original = self.exchange
+        window = {"address": "0xabc", "stableId": "123", "pid": os.getpid(), "workspace": {"id": 3}}
+        self.session.transport._exchange = lambda command: json.dumps([window]) if command == "j/clients" else original(command)
+        with patch("src.native.owner_open.time.monotonic", side_effect=[0, 1, 61]), patch("src.native.owner_open.time.sleep"):
+            result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
+        self.assertFalse(result["opened"])
+        self.assertTrue(result["reusedExisting"])
+        self.assertEqual(result["identityEvidence"], "activation-token")
+        self.assertFalse(result["placementChanged"])
+        self.assertEqual(result["candidate"]["workspace"], 3)
+        self.assertFalse(any(command.startswith("eval local w=") for command in self.commands))
+
+
+    def test_forwarded_window_is_not_moved_under_unrelated_owner_focus(self):
+        self.control.configure(mode="full")
+        self.workspace=3
+        self.premap_receipt = False
+        owner={"address":"0xdef","stableId":"456","pid":1,"workspace":{"id":4}}
+        original=self.session.transport._exchange
+        def exchange(command):
+            if command=="j/activewindow": return json.dumps(owner)
+            if command=="j/clients": return json.dumps([owner,*json.loads(original(command))])
+            return original(command)
+        self.session.transport._exchange=exchange
+        with patch("src.native.owner_open.registered_client", return_value=None), \
+                patch("src.native.owner_open.belongs_to", return_value=False), \
+                patch("src.native.owner_open.OriginalLaunchScope.contains", side_effect=lambda pid: pid == os.getpid()):
+            open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
+        self.assertFalse(any(command.startswith("eval local w=") for command in self.commands))
+
+
+    def test_forwarded_window_focused_by_mapping_alone_is_returned_without_placement(self):
+        # Even immediate mapping focus with no pointer movement is never an active-move exemption.
+        self.control.configure(mode="full")
+        self.workspace = 3
+        original = self.exchange
+        def exchange(command):
+            if command == "j/activewindow" and self.launched:
+                return json.dumps(json.loads(original("j/clients"))[0])
+            return original(command)
+        self.session.transport._exchange = exchange
+        with patch("src.native.owner_open.belongs_to", return_value=False), \
+                patch("src.native.owner_open.OriginalLaunchScope.contains", return_value=True), \
+                patch("src.native.owner_open.time.sleep"):
+            result = open_application(self.session, {"workspace": 4, "argv": ["/usr/bin/true"]})
+        placed = [command for command in self.commands if command.startswith("eval local w=")]
+        self.assertEqual(placed, [])
+        self.assertFalse(result["opened"])
+        self.assertFalse(result["placementChanged"])
+        self.assertEqual(result["candidateReason"], "owner-input")
+
 
 
 class LaunchIdentityTests(unittest.TestCase):

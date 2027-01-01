@@ -15,10 +15,10 @@ to it or using a workspace they are working on.
   caller. Uncertain or late-mapping openings are retained for this broker lifetime;
   visible emptiness alone does not authorize clearing that uncertainty.
 - Explicit destinations are also checked for windows, display and reservations.
-- The worker checks again before exec, including fallback, and before forwarded
-  post-map placement. Only the exact attributed candidate may be excluded from
-  that placement occupancy check. A newly occupied/displayed destination is not
-  moved into; the candidate is returned for inspection instead.
+- The worker checks again before dispatch, including fallback, and samples the
+  destination after mapping. The latter check excludes only the exact candidate.
+  If another window occupies that workspace or an output displays it, the worker
+  returns the candidate for inspection.
 - Exec requests retain silent workspace placement, no initial focus and disabled
   focus-on-activation. Opening never calls presentation or workspace switching.
 - Same caller/request identities retain their existing outcome; no uncertain launch

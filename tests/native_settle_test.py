@@ -1,5 +1,6 @@
 """Settled capture: a new frame must differ from the baseline, then hold still."""
 import hashlib
+import json
 from pathlib import Path
 import sys
 import time
@@ -92,6 +93,42 @@ def decode(png):
 
 
 class CropTests(unittest.TestCase):
+    def geometry(self, value):
+        class Transport:
+            def _perform(self, _request):
+                return json.dumps(value)
+        session = NativeSession.__new__(NativeSession)
+        session.transport = Transport()
+        return session._geometry("0x1@ab@lease")
+
+    def test_capture_aligned_export_preserves_full_fractional_scale_frame(self):
+        geometry = self.geometry({"geometry": [25, 25, 900, 650], "captureGeometryAligned": True})
+        self.assertEqual(geometry, (25, 25, 900, 650))
+        self.assertIsNone(visible_crop((1200, 867), (900, 650), geometry))
+
+    def test_missing_or_false_export_alignment_keeps_legacy_origin_crop(self):
+        for state in ({"geometry": [25, 25, 900, 650]},
+                      {"geometry": [25, 25, 900, 650], "captureGeometryAligned": False}):
+            with self.subTest(state=state):
+                geometry = self.geometry(state)
+                self.assertEqual(visible_crop((1200, 867), (900, 650), geometry), (33, 33, 1167, 834))
+
+    def test_invalid_export_alignment_proof_is_not_coerced_or_guessed(self):
+        from src.native.session import CaptureUnavailable
+        for aligned in (None, 0, 1, "true", [], {}):
+            with self.subTest(aligned=aligned), self.assertRaises(CaptureUnavailable):
+                self.geometry({"geometry": [25, 25, 900, 650], "captureGeometryAligned": aligned})
+
+    def test_explicit_unsupported_export_and_malformed_support_proof_are_refused(self):
+        from src.native.session import CaptureUnavailable
+        for supported in (False, None, 0, 1, "true", [], {}):
+            with self.subTest(supported=supported), self.assertRaises(CaptureUnavailable):
+                self.geometry({"geometry": [25, 25, 900, 650], "captureGeometryAligned": False,
+                               "captureGeometrySupported": supported})
+        geometry = self.geometry({"geometry": [25, 25, 900, 650], "captureGeometryAligned": True,
+                                  "captureGeometrySupported": True})
+        self.assertIsNone(visible_crop((1200, 867), (900, 650), geometry))
+
     def test_a_window_without_a_margin_is_not_cropped(self):
         self.assertIsNone(visible_crop((960, 640), (960, 640), (0, 0, 960, 640)))
 

@@ -174,6 +174,7 @@ class SemanticActions:
                     x, y = entry["point"]
                     geometry = self.session._geometry(guarded)
                     if (tuple(current["size"]) != entry["surface"] or geometry != entry["geometry"]
+                            or getattr(geometry, "capture_aligned", False) != getattr(entry["geometry"], "capture_aligned", False)
                             or not 0 <= x < current["size"][0] or not 0 <= y < current["size"][1]
                             or time.monotonic() >= deadline):
                         raise SemanticError("SEMANTIC_NOT_DELIVERED", "not-delivered")

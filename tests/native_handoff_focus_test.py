@@ -105,6 +105,11 @@ struct SApplicationLease {
     std::array<char,256> claimFailure{};
 };
 static bool admissionPaused = false;
+static PHLWINDOW fixtureOpeningPrimary;
+static int retireCalls=0;
+static bool failApply=false,failHandback=false;
+static bool openingPrimary(PHLWINDOW window){return window==fixtureOpeningPrimary;}
+static void retireOpeningPrimary(PHLWINDOW window){++retireCalls;if(window==fixtureOpeningPrimary)fixtureOpeningPrimary.reset();}
 static std::map<std::string,std::unique_ptr<SApplicationLease>> applicationLeases;
 static std::set<std::string> retiredApplicationLeases;
 static void clientHasDataControlDevice(std::shared_ptr<Protocol>, wl_client*) {}
@@ -121,11 +126,11 @@ static void retainApplicationWindow(SApplicationLease& lease, PHLWINDOW window) 
 }
 static void retireKeyboardClient(wl_client*) {}
 static void clearApplicationCursors(const std::string&) {}
-static void applyApplicationWindow(PHLWINDOW) { ++ruleChanges; }
+static void applyApplicationWindow(PHLWINDOW) { if(failApply)throw std::runtime_error("fixture apply failure");++ruleChanges; }
 static void guardPrimarySelection(wl_client*) { ++selectionChanges; }
 static void guardClipboard(wl_client*) { ++selectionChanges; }
 static void sendSharedSelection(wl_client*,bool) { ++selectionChanges; }
-static void handbackApplication(const std::string& id) { applicationLeases.erase(id); }
+static void handbackApplication(const std::string& id) { if(failHandback)throw std::runtime_error("fixture handback failure");applicationLeases.erase(id); }
 static void recordApplicationFailure(wl_client*,const char*) {}
 '''
         main = r'''
@@ -140,7 +145,7 @@ int main() {
     int failed = 0;
     for (bool portal : {false, true}) for (int ownerFocus : {0,1,2,3,4}) {
         applicationLeases.clear(); retiredApplicationLeases.clear();
-        listenerChanges = ruleChanges = selectionChanges = relatedChanges = 0;
+        listenerChanges = ruleChanges = selectionChanges = relatedChanges = retireCalls = 0;
         g_pSeatManager = std::make_shared<Seat>();
         auto selected = makeWindow(&target, 0xab), sibling = makeWindow(&target, 0xac);
         sibling->m_workspace->m_name = "1";
@@ -169,7 +174,7 @@ int main() {
         const bool unchanged = applicationLeases.empty() && retiredApplicationLeases.empty() &&
             !listenerChanges && !ruleChanges && !selectionChanges && !relatedChanges;
         if (!preserved || (expectedBusy && (!busy || !unchanged)) ||
-            (!expectedBusy && (busy || applicationLeases.size()!=1 || retiredApplicationLeases.size()!=1 || result.empty()))) {
+            (!expectedBusy && (retireCalls!=1 || busy || applicationLeases.size()!=1 || retiredApplicationLeases.size()!=1 || result.empty()))) {
             std::fprintf(stderr, "portal=%d ownerFocus=%d busy=%d preserved=%d unchanged=%d leases=%zu\n",
                 portal, ownerFocus, busy, preserved, unchanged, applicationLeases.size());
             ++failed;
@@ -196,7 +201,7 @@ int main() {
         if (invalid == 3) for (uint64_t n = 0; n < 65; ++n)
             Desktop::state->values.push_back(makeWindow(&target, 0x100 + n));
         if (invalid == 4) retiredApplicationLeases.insert(id);
-        listenerChanges = ruleChanges = selectionChanges = relatedChanges = 0;
+        listenerChanges = ruleChanges = selectionChanges = relatedChanges = retireCalls = 0;
         bool refused = false;
         try {
             claimApplication(std::format("0x{:x}", reinterpret_cast<uintptr_t>(selected.get())), "ab", id);
@@ -204,7 +209,7 @@ int main() {
             refused = std::string(error.what()) == (invalid == 0 || invalid == 4 ?
                 "cannot mint application lease identity" : "client includes unsupported targets");
         }
-        if (!refused || applicationLeases.size() != 1 || relatedChanges || ruleChanges || listenerChanges || selectionChanges ||
+        if (!refused || retireCalls || applicationLeases.size() != 1 || relatedChanges || ruleChanges || listenerChanges || selectionChanges ||
             retiredApplicationLeases.size() != (invalid == 4 ? 1 : 0) ||
             Desktop::focus->focusWindow != owner || g_pSeatManager->m_state.keyboardFocus.lock() != owner->surface ||
             g_pSeatManager->m_state.pointerFocus.lock() != owner->surface ||
@@ -213,6 +218,31 @@ int main() {
             std::fprintf(stderr, "invalid=%d refused=%d relatedChanges=%d leases=%zu\n", invalid, refused, relatedChanges, applicationLeases.size());
             ++failed;
         }
+    }
+    // A protected primary transfers only after every claim setup step succeeds.
+    // Setup failure, including incomplete rollback, must retain pending authority.
+    for(int outcome=0;outcome<3;++outcome){
+        applicationLeases.clear();retiredApplicationLeases.clear();
+        retireCalls=0;failApply=outcome!=0;failHandback=outcome==2;
+        g_pSeatManager=std::make_shared<Seat>();
+        auto selected=makeWindow(&target,0xab),sibling=makeWindow(&target,0xac),owner=makeWindow(&other,0xad);
+        fixtureOpeningPrimary=selected;Desktop::state->values={selected,sibling,owner};
+        g_pSeatManager->m_state.keyboardFocus=owner->surface;g_pSeatManager->m_state.pointerFocus=owner->surface;
+        Desktop::focus->active=owner->surface;Desktop::focus->focusWindow=owner;
+        bool threw=false;std::string result;
+        try{result=claimApplication(std::format("0x{:x}",reinterpret_cast<uintptr_t>(selected.get())),"ab",std::string(32,'a'));}
+        catch(const std::runtime_error&){threw=true;}
+        bool valid=false;
+        if(outcome==0){
+            auto lease=applicationLeaseForClient(&target);
+            valid=!threw&&retireCalls==1&&!fixtureOpeningPrimary&&lease&&lease->windowBound&&
+                lease->windowRoot==selected&&lease->windows.size()==1&&lease->windows.contains(0xab)&&!lease->windows.contains(0xac);
+        }else if(outcome==1)valid=threw&&retireCalls==0&&fixtureOpeningPrimary==selected&&applicationLeases.empty();
+        else valid=!threw&&retireCalls==0&&fixtureOpeningPrimary==selected&&applicationLeases.size()==1&&result.find("recovery_required")!=std::string::npos;
+        valid=valid&&g_pSeatManager->m_state.keyboardFocus.lock()==owner->surface&&
+            g_pSeatManager->m_state.pointerFocus.lock()==owner->surface&&Desktop::focus->focusWindow==owner&&
+            !g_pSeatManager->keyboardCalls&&!g_pSeatManager->pointerCalls&&g_pSeatManager->physicalX==300&&g_pSeatManager->physicalY==400;
+        if(!valid){std::fprintf(stderr,"opening outcome=%d threw=%d retired=%d leases=%zu\n",outcome,threw,retireCalls,applicationLeases.size());++failed;}
     }
     return failed ? 1 : 0;
 }
