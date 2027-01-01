@@ -1,12 +1,10 @@
-# Windows compatibility plan for the next release
+# Windows compatibility plan
 
-Written 29 October 2026. Scope: what exists for Windows, what Windows allows, the order of work, and
-what the next release notes can claim. Claims are either backed by a file in this repository, a
-GitHub runner run linked below, or a Microsoft source, or they are marked `unmeasured` or `unsourced`.
-No Windows desktop session was available to this work, so nothing here was observed on a person's
-Windows desktop. See [support tiers](support-tiers.md) and [Windows evidence](windows-measured.md).
+Written 29 October 2026 as a deferred design. Windows currently has metadata and service contracts. Source, runner, installed and actual-host evidence have different scopes. See the [support table](support-tiers.md) and [Windows evidence](windows-measured.md).
 
-## 1. What exists today
+## 1. Source baseline and remaining gaps
+
+The source now includes platform worker routing and acknowledgement, and a [managed Windows companion](../desktop/windows/MainForm.cs). Native handoff, opening, capture and input remain gated. Capability reporting must reflect the qualified backend.
 
 Windows has the shared TypeScript layers and infrastructure, and no native control adapter.
 
@@ -42,8 +40,7 @@ session is editing; it is listed in section 6.
 
 ## 2. What Windows allows
 
-Sources are Microsoft Learn unless noted. The research notes with every URL are kept in the shared
-notes folder (`windows-research.md`); items the research could not source are marked `unsourced`.
+The links in this section identify the sources used in the October design. Items without support in those sources are marked `unsourced` or `unmeasured`.
 
 ### Focus, integrity and enumeration
 - `IsWindowVisible` still returns true for windows on other virtual desktops; they are cloaked, so
@@ -122,62 +119,24 @@ notes folder (`windows-research.md`); items the research could not source are ma
 
 ## 3. Capability table
 
-`Supported now` means exercised by a runner run or source contract and no more. `Achievable` means Windows
-documents a mechanism; the cell says what still has to be measured. `Blocked` carries its reason.
-
-| Capability | Status | Condition or reason |
-| --- | --- | --- |
-| Install, launcher, broker, MCP adapter, doctor, preflight | Supported now (runner contracts) | Not measured on a person's desktop. |
-| Logon task autostart | Supported now (source contract) | Tests run on the runner; a real logon is `unmeasured` here. |
-| Update staging and activation | Supported now (source contract) | Real managed update `unmeasured`. |
-| Application discovery | Supported now (metadata) | Packaged (MSIX) applications `unmeasured`. |
-| Window enumeration with identity and geometry | Achievable | Cloaked check, extended frame bounds, per monitor DPI; packaged apps via ApplicationFrameHost `unsourced`. |
-| Opening an original application | Achievable | Normal `CreateProcess` or shell launch; exact window identity binding needs measurement. |
-| Window capture | Achievable | Windows.Graphics.Capture from 1903, yellow border unless consent; fallback PrintWindow. Settled capture reuses the TypeScript batching. |
-| Text observation | Achievable | UI Automation helper; Chromium and Electron need the accessibility flag or a client signal. |
-| Background actions on controls (invoke, set value, toggle) | Achievable for apps whose providers support the patterns | Per application; pointer and focus effect `unmeasured`. |
-| Coordinate click, drag, hover through real input | Achievable with a stated cost | `SendInput` moves the owner's pointer and needs the target at foreground. Cannot honour "owner pointer unchanged". |
-| Keyboard text and keys | Achievable with a stated cost | Needs the target focused, so it steals owner focus. UIA `SetValue` is the focus free path where supported. |
-| Clipboard paste for untypeable text | Achievable | Paste still needs focus unless `SetValue` works for that control. |
-| Elevated target windows | Blocked | UIPI; needs a signed UIAccess build, which is a separate distribution decision. |
-| Owner pointer and focus preserved for coordinate input | Blocked | No documented background pointer delivery; same class of limit as Wayland, with a different cause. |
-| Agent cursor drawn independently of the real pointer | Achievable | Layered overlay; excluded from capture by affinity; overlay behaviour `unmeasured`. |
-| Curved motion, press, hold, release animation | Achievable | Render only on the overlay; moves the real pointer only in the `SendInput` tier. |
-| Numbered visible workspaces | Blocked (documented APIs) | See workspaces above. An undocumented path is not a release claim. |
-| Forwarded window placement | Achievable | `SetWindowPos` for windows we can address; DWM frame correction needed. |
-| Desktop panel, About, Settings | Achievable with a new implementation | GTK4 on Windows is `unmeasured`; a tray application is the safer shape. CLI settings are unaffected. |
-| Hyprland plugin, compositor ABI checks | Not applicable | Linux only. |
+| Capability | Evidence or qualification |
+| --- | --- |
+| Launcher, broker, MCP, doctor and preflight | Dated source or runner evidence. Qualify installation and startup separately. |
+| Logon task and managed update | Source and runner contracts only. Real logon and managed update remain unmeasured. |
+| Discovery and window metadata | Source implementation. Exact original window binding needs real-host qualification. |
+| Capture and text observation | Candidate routes. Qualify exact target, freshness, crop, consent and provider behavior per route. |
+| Semantic invoke, value and toggle | Candidate UI Automation routes. Verify actual effect and owner focus and pointer state for each supported app and control. |
+| Coordinate, focused keyboard and clipboard input | Unavailable under the current contract until independently qualified to preserve exact visible target and owner state. |
+| Numbered visible workspaces | Unavailable until the adapter proves native workspace identity. Logical session order is a companion display field. |
+| Managed Windows companion | Existing source; qualify build and packaging separately from original-app control. |
 
 ## 4. Architecture
 
-Reuse everything above the native worker and add one process below it.
+Reuse the existing platform selection, worker entry and acknowledgement seam in [the native worker](../src/native-worker.ts), and the managed companion. Advertise only qualified backend capabilities. The broker owns batch policy and deadlines. Each adapter must prove frame identity, crop, freshness and settlement for its own capture route. Qualify any capture fallback independently with the same scope and owner-state checks.
 
-```
-agent host -> MCP adapter -> broker (Bun, AF_UNIX + DACL) -> NativeWorker (stdio JSON) -> platform worker
-                                                                 Linux:   Python workers + Hyprland plugin
-                                                                 Windows: orbit-win.exe  (new)
-```
+Select a qualified delivery route before dispatch. Record its delivery mechanism separately from its verified application effect. Refuse if no route qualifies. An alternative requiring focus changes or different workspace semantics needs its own owner decision. A session ordering label can organize the companion UI while native workspace operations remain gated.
 
-`src/native-worker.ts` already launches the worker as a stdio subprocess and takes the entry command as a
-parameter, and Linux hardcodes `/usr/bin/python3` and `PATH=/usr/bin:/bin` there. A Windows worker means:
-
-1. A platform neutral adapter interface in TypeScript, selected by `process.platform`, replacing the
-   `requireNativeAdapter` Linux check. Same request and reply schema as today so batching, settle policy,
-   journal and policy gates stay shared.
-2. `orbit-win.exe`, one native helper (C++/WinRT or Rust with `windows-rs`; the owner decides the language,
-   the plan only requires a compiled helper, not `bun:ffi` COM and not PowerShell). It exposes: `windows`,
-   `open`, `observe` (image, text, both), `act` (invoke, click, key, text, drag), `overlay`, `close`.
-3. Input policy in three tiers, reported on every action result as `delivery`:
-   semantic (UIA pattern, pointer and focus untouched), message (window message, per application), and
-   input stream (`SendInput`, owner pointer moves and target takes focus). The tier is chosen per action and
-   the result says which one ran. The input stream tier is off unless the owner turns it on in settings.
-4. Capture: Windows.Graphics.Capture for the window, cropped by extended frame bounds, per monitor DPI aware
-   process, with the origin fixture from section 7 gating release.
-5. Overlay: a separate layered window in the same helper, excluded from capture by display affinity.
-6. Workspaces: replace the number with Orbit's own session ordering on Windows; do not move windows between
-   virtual desktops in the first release.
-7. Panel: a tray or small native window in `orbit-win.exe` or a Bun launched helper; GTK stays Linux.
-8. Build and test: build the helper on `windows-latest`; unit tests run there; acceptance needs a real desktop.
+Before extending the helper, record the owning component, exact build and wire contract, signing boundary and rollback behavior. Measure capture origin tolerance and actual intended-control effects across the supported DPI and monitor cases.
 
 ## 5. Runner evidence (source and service contracts only)
 
@@ -205,31 +164,14 @@ Windows files still red after the fixes (11 files, 16 tests). None was shown to 
 
 ## 6. Order of work
 
-Sizes are estimates, one engineer: S under 1 week, M 1 to 3, L 3 to 6, XL over 6.
-
-| Step | Size | Needs | Files |
-| --- | --- | --- | --- |
-| 1. Windows honest surface: doctor capabilities by platform, clear `UNSUPPORTED` replies, settings path on Windows | S | Edits to files other sessions own | `src/session.ts`, `src/desktop-settings.ts`, `src/native-settings.ts`, `src/native-availability.ts` |
-| 2. Adapter interface in TypeScript, Linux moved behind it | M | Step 1 | `src/native-worker.ts`, `src/hyprland.ts`, `src/native-availability.ts` |
-| 3. `orbit-win.exe` skeleton: enumeration with cloak and frame bounds, DPI, identity | M | Real Windows desktop | new `windows/` |
-| 4. Capture with origin fixture, settled capture on the shared TypeScript path | M | Step 3, real desktop | helper, `src/native/session.py` equivalent contract |
-| 5. UI Automation text observation, Chromium flag handling | L | Step 3 | helper; mirrors `src/native/a11y*.py` output |
-| 6. Semantic actions (invoke, value, toggle) with measured pointer and focus effect | L | Step 5 | helper |
-| 7. Input stream tier, keyboard and mouse, with the cost reported | M | Step 6 | helper |
-| 8. Overlay and cursor motion | M | Step 3 | helper; port of the curve in `ghostinput.cpp` |
-| 9. Placement, clipboard paste, close and cleanup | M | Step 7 | helper |
-| 10. Tray panel and settings | L | Step 2 | new, `desktop/` stays GTK |
-| 11. Acceptance on a real Windows host (mixed DPI, multi monitor, Arabic input, save dialogs, elevated target refusal, update) | L | Owner machine or VM | `docs/windows-measured.md` |
-
-Changes needed in files owned by other sessions during this work: `src/native/session.py` (settle and capture
-contract kept backend neutral), `src/native/a11y*.py` (output schema is the contract for the UIA helper),
-`desktop/panel*.py` (no change; Windows panel is separate), `experiments/ghost-cursor/` (curve parameters
-shared with the overlay), `src/session.ts` (doctor capabilities by platform).
+1. Bring doctor reporting into line with the platform acknowledgement and availability in [the broker](../src/session.ts) and [native availability](../src/native-availability.ts).
+2. Use the existing worker and companion boundaries. Define the exact owner, files, helper build, request and response contract, previous supported state and rollback before extending native routes.
+3. Keep installer, companion, original window identity, capture and semantic effects as separately measured capabilities. Check platform routing and packaging with [routing fixtures](../tests/platform-native-routing.test.ts) and [package fixtures](../tests/windows-desktop-package.test.ts).
+4. Qualify each supported original-app operation on a real Windows desktop. Record exact app and OS build, visible workspace identity, mixed DPI and monitor checks where applicable, actual effect and owner preservation in [Windows evidence](windows-measured.md).
 
 ## 7. Risks
 
-- No documented background pointer delivery: coordinate clicks will move the owner's pointer. Mitigation: the
-  three delivery tiers and an explicit setting; the release notes must say it.
+- Foreground pointer delivery can change owner state. Keep the route unavailable unless it meets the current contract or the owner separately approves a revised one.
 - Elevated windows cannot be driven without UIAccess and a signed build. Orbit should refuse them by name.
 - Capture border and consent: the yellow border is the default; borderless needs consent and packaging.
 - Origin mismatch between capture and click space: measure on Firefox, Chromium, a Win32 and a packaged app
@@ -239,18 +181,6 @@ shared with the overlay), `src/session.ts` (doctor capabilities by platform).
 - Virtual desktops: do not ship an undocumented interface.
 - Runner results are not a person's desktop.
 
-## 8. What the next release notes can claim
+## 8. Release evidence and limits
 
-Claim:
-- Orbit installs and starts its broker, MCP adapter, doctor, preflight and logon task on Windows, and its
-  installer and update contracts pass on a GitHub Windows runner (cite the run).
-- Two Windows defects fixed: archive tools and account lookup resolved against a Git for Windows PATH.
-
-Do not claim:
-- Any desktop control on Windows: opening, input, capture, text observation, cursor, panel, placement or paste.
-- Batching or settled capture on Windows. Their TypeScript orchestration exists, with no backend under it.
-- Owner pointer or focus preservation on Windows.
-- Numbered workspaces on Windows.
-
-The release can therefore be described as "Windows: installable broker and tooling, native control not yet
-available". Anything stronger needs the acceptance in step 11.
+The dated Windows runner smoke established private broker startup, a doctor response and launcher help in its named environment. The later positive-install attempt failed at `health / broker-not-ready`; see the [November verification record](linux-verification-2026-11-04.md). Source and runner contracts cover only the named tooling and service operations. Real logon, installation, managed updates and original-application control require matching evidence. Use the [support table](support-tiers.md) for current release wording.

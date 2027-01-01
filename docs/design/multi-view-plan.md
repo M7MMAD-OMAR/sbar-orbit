@@ -15,7 +15,9 @@ Build toward **one conversation supervising several explicitly selected original
 - [Machine-readable work items](multi-view-work-items.json): dependencies, expected write scopes, deliverables and gates. Work-item and gate status is explicit; prerequisite repairs do not imply feature completion.
 - [Current product contract](../desktop-only.md) remains authoritative. [Acceptance evidence](../acceptance.md) and [Linux verification](../linux-verification-2026-11-04.md) do not establish this feature.
 
-### What is and is not being proposed
+### Design choices
+
+Start with one host supervising exact application/window bindings. Manual reads limit capture work before subscriptions qualify. A single coordinated writer is the next input milestone. Independent seats and delegation remain optional because additional capture, model and verification work can exceed the saved time.
 
 | Concept | Meaning | Decision |
 | --- | --- | --- |
@@ -42,9 +44,9 @@ Non-goals: no generic LLM/provider engine inside the broker, no hidden desktops,
 
 Do not multiply agents for a single click or a short deterministic task. Several monitors displaying the same state do not increase useful parallelism. A dependency chain remains sequential where its inputs are not ready. Model costs, capture work and verification can exceed the saved time; enable delegation only for measured task families.
 
-### Verified planning blockers, not repaired features
+### Historical blockers and current source
 
-The current-state audit identifies distinctions that must not be hidden behind the existing test count: current session and worker queues are not a broker-wide UI transaction scheduler; the native control settings/journal lock is released before the application operation; a native process/cgroup lease is not a UI writer lease; conversation off currently blocks subsequent tool calls rather than proving cancellation of already accepted work; and tested retained-reference helpers must not be assumed wired into production. The audit also found request-ID maps not explicitly caller-namespaced and a paste fallback that unconditionally restores saved text clipboard content, which can race a newer owner copy. These are source-grounded readiness gaps for the proposed feature, not newly measured wrong-target incidents. Each needs exact integration and negative tests before the corresponding future gate can pass.
+The original audit found unscoped request keys, unsafe clipboard restoration and observation that could flush pending input. The [implementation ledger](multi-view-implementation.md) records caller-scoped keys and refusal of the old clipboard fallback in source. Legacy cursor refresh can still complete pending clicks or drags. Active single-session exact-window watch already uses the passive route and rechecks target and policy after observation. Protected production ingress, reader/provider drain and two-view qualification remain open.
 
 ## 3. Layer boundaries
 
@@ -65,7 +67,7 @@ Native adapter and final input consumer
 Original installed applications on explicit visible workspaces
 ```
 
-The host decides how to reason and delegate. Orbit admits and verifies access to application resources; it does not trust host role names, model-generated DAGs or UI labels as permission. A DSH team member is not automatically an authorized Orbit caller. Native process/cgroup lifetime leases are not UI transaction leases.
+The host decides how to reason and delegate. Orbit admits and verifies access to application resources; it does not trust host role names, model-generated DAGs or UI labels as permission. A host team member is not automatically an authorized Orbit caller. Native process/cgroup lifetime leases are not UI transaction leases.
 
 All Orbit mutation paths must use the same applicable admission, resource and final-dispatch checks, including old single-view clients, CLI, MCP, batches, resume and panel controls. An opt-in coordinator around only new requests would leave old requests able to interfere. Ordinary host browser tools and human OS input remain outside Orbit fencing; observe their changes, invalidate preconditions and pause/refuse when safety cannot be established. Do not promise that a broker lock controls the whole operating system.
 
@@ -104,12 +106,12 @@ An observation binds to the original target, not its screen position. Unknown do
 ### Capture pipeline
 
 - Prefer an available, qualified text observation when sufficient; use image or both when needed. Never silently substitute text for a required pixel assertion, or a screenshot for a required semantic state check. Report requested and actual returned formats; current text requests can fall back to image when accessibility is unavailable. A future text-only observation grant must refuse an unauthorized image fallback rather than widen capture scope. The current both format obtains tree and pixels separately: bind each part and label temporal consistency unknown/non-atomic unless an exact adapter proves otherwise.
-- Subscribe only while explicitly active. Read-only means no application edit/input, not necessarily zero compositor visualization: the current observation path can refresh an agent cursor overlay. Qualify and disclose such rendering without moving the physical pointer or stealing focus. Use validated app/window events where available; otherwise use a bounded polling fallback with visible status and a finite lifetime. Do not treat missing event coverage as proof of no change. Captures overlapping a write/transition are labeled transition or unknown, not stable action preconditions; detect relevant epoch changes across the capture and require a stable fresh verification before minting an action ticket.
+- P1 qualifies one explicitly requested capture at a time across two owner-selected views. Use exact bindings, an acknowledged passive route, finite per-view and global limits, and revocable delivery. Selecting a view starts no recurring capture. A separately qualified subscription requires an explicit start and visible active status. Label observation across writes or epoch changes as transition or unknown and require fresh verification before issuing an action ticket.
 - Coalesce change notifications. Retain at most the latest pending observation per view and discard superseded unconsumed data without declaring the skipped states observed.
 - Share an immutable capture internally only among callers whose grants authorize the same content. Never broadcast a shared snapshot across conversations merely because their target IDs match.
 - Capture each view independently and expose timestamps/sequence. Cross-view summaries must identify skew; use a fresh verification barrier when a task depends on consistency between views. There is no assumed global screenshot transaction.
 - No continuous screenshot wall, full-desktop capture default, raw-image telemetry, private clipboard cache or persistent content history. Account and bound live grants/references globally as well as per conversation; a slow or disconnected reader cannot pin unlimited captures. Evict only data no longer needed by an admitted operation, expire old read references honestly, or refuse new work rather than corrupt a referenced capture. Keep a small in-memory byte-accounted cache, including encoded and decoded representations.
-- On lock screen, ownership changes, unqualified dialogs, source/ABI mismatch or revoked conversation, stop new relevant subscriptions and mark content unavailable/stale. Previously delivered content cannot be made unread by revocation.
+- On lock screen, ownership changes, unqualified dialogs, source/ABI mismatch or revoked conversation, stop the active scoped subscriptions, revoke scoped references, discard local buffers as required by the safety specification, and mark content unavailable or stale. Previously delivered content cannot be made unread by revocation.
 
 ### Visibility is a capability, not an assumption
 
@@ -138,6 +140,8 @@ Run model reasoning and human approval outside the input critical section. Plans
 Use bounded per-conversation queues and fair scheduling. Human takeover and explicit stop outrank queued automation; fairness prevents one busy conversation starving another, but never preempts an in-flight input operation as if it were safely complete. Long downloads and builds can become wait states when their actual input is quiescent; do not hold a keyboard lease for an entire asynchronous job unnecessarily.
 
 ### Transaction state machine
+
+Before P2, inventory ordinary input, guarded semantic dispatch and prepared ref-click fallback at their final effect consumers. Preserve policy checks, request identity and no-replay behavior. Submitted provider effects can outlive their helper. Unverified drain blocks conflicting dispatch.
 
 ```text
 planned -> waiting -> reserved -> revalidated -> dispatching
@@ -169,7 +173,7 @@ The [safety specification](multi-view-safety.md) is the detailed branch/negative
 
 One conversation can show cards for approved views with target label, device/workspace, observation age/completeness, owner, read/control scope, task dependency, working/waiting/blocked/uncertain state and explicit pause/off/takeover controls. Explain why a writer is waiting rather than drawing misleading simultaneous cursors. Indicators must not intercept normal application input or imply delivery without verified effects.
 
-Keep authority and state in the broker; the UI displays it, not an optimistic model narrative. Distinguish stop requested, admission revoked, draining and verified paused. Do not show stopped merely because the button was clicked or a host request timed out; input accepted before revocation may still need endpoint reconciliation. Cards can exist in the native Orbit panel or a separately authorized host adapter. This does not authorize editing the DSH GUI, replacing its server, or coupling Orbit to one AI provider. A host plugin should subscribe to a versioned bounded event interface and re-query on reconnect or sequence gaps.
+Keep authority and state in the broker; the UI displays it, not an optimistic model narrative. Distinguish stop requested, admission revoked, draining and verified paused. Do not show stopped merely because the button was clicked or a host request timed out; input accepted before revocation may still need endpoint reconciliation. Cards can exist in the native Orbit panel or a separately authorized host adapter. This does not authorize editing the host GUI, replacing its server, or coupling Orbit to one AI provider. A host plugin should subscribe to a versioned bounded event interface and re-query on reconnect or sequence gaps.
 
 The optional host supervisor constructs a bounded acyclic task graph: independent reads may run together; dependent edits wait for verified inputs. Reader/reviewer roles initially receive no mutation grant. A delegation is canceled when its parent grant is revoked. Partial failure must not make the host reinterpret an uncertain worker as a success or silently assign its non-idempotent action to another worker.
 
@@ -205,15 +209,15 @@ Use `main` only when future work is explicitly requested. No branch/worktree cre
 
 | Phase | Deliverable and boundary | Exit gate |
 | --- | --- | --- |
-| P0: inventory and specification freeze | Current caller/adapter map, last input consumer, cancellation/quiescence proof, numeric caps, current original-app acceptance defects | MV-GATE-00; no implementation using assumed safety |
-| P1: two-view read-only | Stable bindings, bounded observations, epochs, minimal status UI, no extra models or mutation | MV-GATE-01 and applicable safety tests |
+| P0: inventory and specification freeze | Current route and consumer inventory, known cancellation and drain limits, read-only containment, numeric caps and original-app evidence gaps | MV-GATE-00; no implementation using assumed safety |
+| P1: two-view read-only | Stable bindings, bounded manual observations, epochs and minimal status UI | MV-GATE-01 and applicable safety tests |
 | P2: one coordinated writer | Global compatibility coverage, atomic resource scheduling, consumer fencing, cancel/drain/recovery and effect read-back | MV-GATE-02; no stale action after revocation/fence |
 | P3: delegated readers/reviewers | Host-agnostic attenuated grants, bounded task DAG, visible roles and no automatic action reassignment | MV-GATE-03; cross-caller and scope-leak negatives |
 | P4: qualification and opt-in rollout | Real owned-window workflows, resource/performance comparisons, feature-off parity and rollback drill | MV-GATE-04, documented support matrix |
 | R1: independent seats, optional | Exact adapter/compositor/app/build/input-method qualification, not inferred from a competitor | MV-GATE-R1; remain off if not qualified |
 | R2: multiple devices, optional | Separate explicit device enrollment/authentication, per-device authority, dependency/failure model | MV-GATE-R2; no implicit remote-control or two-device atomicity claim |
 
-Do not delay safe P1 value until R1/R2 exist. No Windows/macOS original-app control milestone may pass based on discovery, managed GUI compilation, Linux tests or foreign project support. The existing Windows health blocker and owner-operated issue workflow stay separate prerequisites.
+P1 is an independently qualified manual read pilot. P2 qualifies coordinated writes. Periodic observation and P3 delegation qualify separately. The current JSON item MV-11 covers broader rollout and depends on MV-10. Track pilot evidence at MV-GATE-01 and leave the broader rollout gate open. P0 records exact next file operations, owner, verification commands and decision owner before implementation starts. Use `bun test tests/read-view-delivery.test.ts tests/cli-read-view-status.test.ts` for the corresponding source contracts. Actual qualified second-view evidence remains required. No Windows/macOS original-app control milestone may pass based on discovery, managed GUI compilation, Linux tests or foreign project support. The existing Windows health blocker and owner-operated issue workflow stay separate prerequisites.
 
 ## 11. Acceptance and measurement
 
@@ -237,7 +241,7 @@ Test layers: pure schedulers/state machines and fake-clock fault injection first
 
 ## 12. Rollout and rollback
 
-Feature-off must preserve current behavior, payload meanings and ordinary input/clipboard policy. Version negotiation must reject unsupported fields/capabilities; do not silently downgrade a fenced operation to an unfenced old consumer. Where fencing needs a native protocol change, stage a verified compatible cohort and refuse mixed versions. Never restart a shared broker while active work exists.
+Never-enabled mode preserves current behavior, payload meanings and ordinary input/clipboard policy. Disable-in-drain stops admission and holds conflicting resources until handback is verified. Version negotiation must reject unsupported fields/capabilities; do not silently downgrade a fenced operation to an unfenced old consumer. Where fencing needs a native protocol change, stage a verified compatible cohort and refuse mixed versions. Never restart a shared broker while active work exists.
 
 Start with an explicit two-view read-only opt-in on qualified Linux routes. Add one coordinated writer only after its gates pass, then optional reader delegation. Status UI must disclose unsupported routes and uncertain outcomes. Rollback disables new admission, unsubscribes/drains bounded work, retains unresolved safety markers and original apps, and returns to the verified single-view path only after quiescence. It cannot erase real application effects or clear a safety barrier merely to make rollback green.
 
@@ -245,10 +249,10 @@ Start with an explicit two-view read-only opt-in on qualified Linux routes. Add 
 
 1. The current-state audit must classify existing locking and cancellation as verified code behavior, a tested guarantee, or an unverified adapter assumption. Do not infer UI safety from process/cgroup ownership.
 2. Choose the precise prepared Linux/app/build matrix and demonstrate stable single-view effect/settled capture before expanding it. Existing failing acceptance is not repaired by adding workers.
-3. Freeze the last-consumer fencing/cohort protocol and migration coverage for every old and new action route. If a route cannot fence or drain, keep it outside the feature.
+3. Freeze the last-consumer fencing/cohort protocol and migration coverage for every old and new action route. For enabled resource cohorts, every conflicting route must use a qualified final consumer or refuse. Keep activation off where legacy writers remain unfenced.
 4. Decide which document-sharing identities are trustworthy. Until then use conservative app/device resources.
 5. Freeze actual numeric observation/frame/request limits and host budget integration against measured current behavior; do not change legacy limits accidentally.
-6. Select the first host UI adapter and owner consent/takeover flow without adding an LLM engine or changing DSH runtime infrastructure under an Orbit task.
+6. Select the first host UI adapter and owner consent/takeover flow without adding an LLM engine or changing host runtime infrastructure under an Orbit task.
 7. Review licenses and exact source provenance separately before porting any implementation. Conceptual similarity is not permission to copy code.
 
 The plan is complete as a gated work specification, not a claim that these empirical questions are already resolved. A failed gate produces a measured issue and a scoped repair or disabled capability, not a safety exception.

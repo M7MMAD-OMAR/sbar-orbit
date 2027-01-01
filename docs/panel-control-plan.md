@@ -1,12 +1,10 @@
 # Panel control plan
 
-Written 29 October 2026. Status: plan, nothing built yet.
+Written 29 October 2026. The original problem and cause below describe the earlier status-only panel.
 
-## The problem
+## Current source and priority
 
-The owner can see active sessions in the panel and can do nothing with them: no stop,
-no pause or resume, no version, no update, no customization, no feature surface. Every one
-of those exists in the broker or the CLI. None of it is reachable from the desktop.
+The source includes owner-authenticated pause, resume, stop and forget controls, session detail and journal/report, About and settings. The first follow-up is exact session targeting and truthful operation status. Qualify the rendered behavior separately. See the [panel ingress record](design/multi-view-ingress.md).
 
 ## Cause, from the code and git history
 
@@ -20,7 +18,7 @@ This is our regression, not a GTK or platform limit.
    window, because they were built for browser and private desktop sessions. The control
    surface was collateral: it served native sessions too, but it was bundled with what was
    removed.
-3. What replaced it is three stubs in `desktop/panel.py`. `watch_sessions`, `open_viewer` and
+3. At that point, what replaced it was three stubs in `desktop/panel.py`. `watch_sessions`, `open_viewer` and
    `open_settings` each only call `set_expanded(True)`. A session card (`Panel.card`) is a flat
    button whose click expands the panel and nothing else.
 4. The backend is intact. The broker already answers `session.stop`, `session.pause`,
@@ -40,47 +38,30 @@ So: backend complete, front end removed, panel reduced to a status mark.
 - The mark stays a mark. Controls live in the expanded panel and in one window opened from it.
 - The broker stays the owner of state. The panel calls `session.*` over the existing owner-only
   socket through `desktop/panel_broker.py`; it never writes state itself.
-- Every destructive or interrupting control asks once in place (the pattern the old viewer used
-  for removing a session), and says what happens: "Stop returns control and leaves the
-  application open" is the real contract and must be written on the control.
+- Bind each interrupting control and its confirmation to the immutable broker session ID and expected state. Revalidate the same target at submission after a list refresh or reconnect. Keep immediate owner pause available. Show receipt, pending handback, verified completion and refusal separately. Stop leaves the original application open.
+
 - Arabic and English, right to left handled with logical properties, Western digits, 12-hour
   time, no guillemets, as in the rest of the project.
 - Colour and shape carry state together (working, paused, idle, offline), reusing the panel
   palette and `SURFACE_CSS`, which must keep loading above user priority.
 
-## Scope, in build order
+## Follow-up scope
 
-### 1. Session controls on each card (smallest, highest value)
+### 1. Session controls on each card
 
-Each card gets: Pause or Resume, Stop, and for a closed session Remove from list. A card
-shows agent, task, app and window title, workspace number, state chip, last activity time,
-and the lease holder. Stop asks once. Uses `session.pause`, `session.resume`, `session.stop`,
-`session.forget`. Refused states (`SESSION_OPEN`) show their message, not a failure.
-Tests: a fake broker over a Unix socket for `panel_broker.py`, plus an Orbit display run for
-the widgets (an import check passes while a widget still fails, see the panel split notes).
+Reuse the owner broker controls through [panel_broker.py](../desktop/panel_broker.py). On refusal, keep the selected card bound to the same session and display the broker result. Show a received request promptly and show a terminal state only when it is verified.
 
 ### 2. Session detail and journal
 
-Selecting a card opens a detail view: recent actions from `session.journal` with result and
-time, current target window, handoff scope, clipboard mode, and a Copy report button that uses
-`doctor --report` data without the metadata the diagnostics rule excludes. This is the
-"what is the agent doing and did it work" view the owner cannot get today.
+Reuse the existing detail, journal and Copy report path. Clipboard exports must omit account names, document text, personal paths, tokens and raw owner logs under the [diagnostics contract](diagnostics.md).
 
 ### 3. About, version and updates
 
-A footer row: Orbit version, loaded plugin source and compositor ABI match (the same check
-handoff does), broker uptime, and whether an update is available. An Update button runs the
-managed update from `docs/updates.md`, which already refuses while a session is active or
-starting. When it refuses, the panel says which sessions block it and offers Stop all idle.
-It never restarts a shared broker with active work.
+Reuse the [About page](../desktop/panel_about.py). Update and restart require broker-confirmed idle state and resolved handback. Show broker-reported blockers and exact session actions where available. A pending or uncertain stop remains visible and blocks conflicting reuse. See the [update contract](updates.md).
 
 ### 4. Settings inside the panel
 
-A native settings page rendered from `desktop/orbit_settings.py` `SCHEMA`: groups, search in
-both languages, per-setting reset, live preview where the setting is live. Settings read at
-handoff (frame colour, pulse, frame) say so on the row instead of silently not applying.
-Autostart toggle uses `sbar-orbit autostart`. No second schema: the CLI and the page stay one
-owner.
+Reuse the [settings page](../desktop/panel_settings.py) and its existing schema. Define any remaining settings work independently of the session control fixes.
 
 ### 5. Features worth adding once the surface exists
 
@@ -95,17 +76,10 @@ owner.
 
 ## Order and ownership
 
-Items 1 and 2 touch `desktop/panel.py` and `desktop/panel_broker.py`; items 3 and 4 add new
-modules (`desktop/panel_about.py`, `desktop/panel_settings.py`) so they can be built in
-parallel without sharing files. One session per file set. Every change is checked in an
-Orbit display by rendered frames, with screenshots attached, not by test counts.
+Make exact session targeting and lifecycle feedback changes in [the panel](../desktop/panel.py) and its existing broker path first. Treat broader update and settings work as separate increments.
 
 ## Acceptance
 
-- From the panel alone: pause, resume and stop a live session and see the state change within
-  one poll interval, with the application left open.
-- A blocked update explains itself and names the blocking sessions.
-- The version, plugin and ABI status are visible without a terminal.
-- Every setting reachable by `sbar-orbit config` is reachable in the panel, in Arabic and English.
-- No new browser surface, no hidden desktop, no second settings schema.
-- `bun run verify` passes and the panel is demonstrated live after broker and panel restart.
+- Exercise reordered and replaced rows, stale confirmations, reconnect, refused and partial stops, and a session becoming active during update admission. Reuse [the broker fixture](../tests/panel-broker.test.ts).
+- Show request receipt within one normal poll interval. Verify pause and stop separately, with the original application left open. Show uncertainty while handback is unresolved.
+- Check rendered controls and bilingual settings on a scoped display. Use an owned test broker or a verified idle, owner-coordinated run for restart acceptance.

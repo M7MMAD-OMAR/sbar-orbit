@@ -8,9 +8,9 @@ are deferred. No 1.8x gain is established. The dated design and source milestone
 below are historical stages, including statements that refs or semantic verbs
 were disabled then; use [current status](completion-status.md) for shipped behavior.
 
-Status: staged implementation plan, 3 November 2026. This is not an installed-runtime report or a speed claim. The [original application contract](desktop-only.md), [dated acceptance](acceptance.md) and [native roadmap](roadmap.md) remain authoritative.
+The 3 November design and subsequent source milestones record the historical sequence. The [original application contract](desktop-only.md), [dated acceptance](acceptance.md) and [native roadmap](roadmap.md) remain authoritative.
 
-## Current source milestone: same-call text and identity comparison
+## 3 November source milestone: same-call text and identity comparison
 
 Explicit batch `capture.format:text` can return post-action accessibility data in
 the same MCP invocation without an image baseline or pixel settling. `both` keeps
@@ -45,13 +45,15 @@ Use this hierarchy for every milestone:
 5. **Application effect:** observe after redraw, then verify the actual task postcondition, including save/reopen where applicable. A screenshot alone does not prove persistence.
 6. **Comparative result:** compare compatible measured workflows, including failures and cleanup, before publishing a scoped performance claim.
 
-Hyprland native control, bounded image/text/both observation and existing input transport foundations are already present. The current implementation wave adds observation correctness/diagnostics, a content-free evaluator and conservative error metadata in source. Their presence is not evidence of installation or live acceptance. Snapshot-scoped refs, semantic actions, skeleton/root traversal, Chromium opt-in, site profiles and additional native adapters below remain future work unless separately verified and recorded.
+The earlier source wave added observation diagnostics and conservative error metadata. The 0.4.4 disposition above records later scoped refs, guarded semantic dispatch and traversal. Consult the support table for current qualifications.
 
-### Current native observation diagnostics
+### Historical native observation diagnostics
 
 The source observation metadata is `observation: { requestedFormat, returnedFormat, workerMs, imageBytes, treeBytes, treeNodes, treeComplete }`. `workerMs` measures the worker request, not end-to-end task/model/render completion. Tree byte accounting uses UTF-8; `treeComplete` describes the bounded filtered traversal, not retained accessible-object identity or completeness of all application content. Password-role values are redacted from tree output, but screenshots are not sanitized. Keep both image and text outputs private; these counters do not make captured content safe for public logs. Source availability still requires separate installed/runtime verification.
 
-## Execution order and dependencies
+## Historical execution order and dependencies
+
+If work resumes, start from the [current support table](support-tiers.md) and remaining route qualifications. Do not reopen capabilities already delivered in their measured scope.
 
 | Stage | Work and dependencies | Exit gate |
 | --- | --- | --- |
@@ -60,7 +62,7 @@ The source observation metadata is `observation: { requestedFormat, returnedForm
 | 2 | [#24 snapshot-scoped refs](https://github.com/M7MMAD-OMAR/sbar-orbit/issues/24), depends on 0 and 1. Design native identity lifetime before exposing ref actions. | Changed/removed/replaced refs fail closed; live GTK4 and Qt6 stale-ref refusals. |
 | 3 | [#25 semantic AT-SPI actions](https://github.com/M7MMAD-OMAR/sbar-orbit/issues/25), depends on 2 and policy parity. [#26 GTK4 geometry](https://github.com/M7MMAD-OMAR/sbar-orbit/issues/26) remains a separate coordinate-path obligation. | Visible captured effects for GTK4/Qt6 buttons, checkboxes and fields, plus the intended Nautilus cell opens. |
 | 4 | [#28 skeleton/root](https://github.com/M7MMAD-OMAR/sbar-orbit/issues/28), depends on 2, bounded traversal and atomic map updates. | Reach a specific Thunderbird message row via skeleton then root within caps, measured live. |
-| 5 | [#29 Chromium/Electron trees](https://github.com/M7MMAD-OMAR/sbar-orbit/issues/29), depends on exact registered launch provenance and 0. Evaluate flag, explicit in-app setting flow and screenshot-only alternatives. | Recorded decision and load/observation cost; if launch opt-in is chosen, an Orbit-opened VS Code returns a usable tree. |
+| 5 | [#29 Chromium/Electron trees](https://github.com/M7MMAD-OMAR/sbar-orbit/issues/29), depends on exact registered launch provenance and 0. Evaluate flag, explicit in-app setting flow and screenshot-only alternatives. | Record the exact registered process, a named editable fixture in its bounded tree, and paired load and observation costs in fixed units. |
 | 6 | [#32 explicit launch outcomes](https://github.com/M7MMAD-OMAR/sbar-orbit/issues/32), after identity/geometry contract. Can proceed independently of semantic actions. | Contract tests and real single-instance forwarding/minimum-size app evidence; requested and actual geometry remain distinct. |
 | 7 | Optional task/site profiles, after reliable observations, scoped refs and delivery semantics. | Versioned profiles improve compatible measured task outcomes without silently broadening authority. |
 | 8 | [#30 Windows/macOS](https://github.com/M7MMAD-OMAR/sbar-orbit/issues/30), [#31 other Linux compositors](https://github.com/M7MMAD-OMAR/sbar-orbit/issues/31), after a stable adapter contract. | Per-platform real-machine acceptance, not discovery/install/CI alone. |
@@ -82,11 +84,13 @@ The source contract being integrated uses `error.disposition = { delivery, retry
 
 Default to `unknown`, `unsafe`, `observe-before-retry`. Only audited preflight failures can assert non-delivery. A policy denial is `not-delivered` but remains `unsafe` with `do-not-retry`; retry safety never grants authority. Errors after dispatch, lost acknowledgements and malformed worker replies stay unsafe unless the boundary proves otherwise. Metadata does not automatically retry anything. Observe exact state and select a new action deliberately.
 
-Input deduplication already exists within a live broker session: [single actions](../src/session.ts#L323-L347) and [batches](../src/session.ts#L416-L456) retain request IDs, argument fingerprints and result promises in the session request map, capped at 10000 entries. Matching concurrent/repeated requests reuse the retained promise; conflicting arguments fail. Batch replay omits captured pixels rather than retaining/replaying images. This scoped in-memory protection is distinct from registered-launch request IDs and does not establish durable exactly-once effects across broker/session restarts. Remaining work is explicit durability/restart/retention semantics and integration of future semantic actions into the same deduplication boundary, preserving exact-target fingerprints and no double dispatch. Never blindly resend typing, Return, Save, account submission or payment after uncertain delivery.
+In a live broker session, [single actions](../src/session.ts#L801) and [batches](../src/session.ts#L964) check a retained request ID and argument fingerprint. Conflicting fingerprints refuse. The first batch returns the full result. A matching duplicate may receive retained metadata after the capture payload expires. This in-memory protection does not establish durable exactly-once effects. After uncertain delivery, observe the exact application state before deciding what to do next.
+
+Provider identity reuse can occur when a replacement accessibility object receives the identifier of a removed object. Qualify object identity lifetime before relying on a retained identifier.
 
 ### Explicit launch outcomes
 
-For #32, production `openingOutcome` diagnostics have been present since `4d6b815`: requested, fitted and sampled actual geometry, difference/tolerance, process relation and evidence qualification. `forwarded` and `minimumSizeEnforced` remain `unknown`; sampled geometry does not prove either cause or future stability. The proposed proven-forwarding outcome requires the real new window to be bound exactly after the launch PID exits; otherwise retain an uncertain result with bounded candidate identities. A changed candidate list alone does not establish launch ancestry. Single-instance races, existing windows, PID/window reuse and toolkit constraints still need acceptance. See the [5 November issue reconciliation](issue-reconciliation-2026-11-05.md).
+The earlier geometry-only path left forwarding and minimum-size causes unknown. The [5 November opening record](native-opening.md#explicit-forwarding-and-native-minimum-outcomes-5-november-2026) establishes the scoped Nautilus forwarding and Calculator minimum-size cases. Leave attribution unknown wherever the evidence cannot establish the cause.
 
 ### Chromium, profiles and privacy
 
@@ -98,6 +102,8 @@ Use original registered applications and explicit visible numbered workspaces. O
 
 ## Benchmark protocol and evaluator
 
+Before a resumed comparison, the lead records the decision owner, fixtures and opaque task IDs, exact build and configuration, paired order, sample and exclusion rules, reliability and owner-intervention limits, and uncertainty treatment. Define a separate protocol for overlapping work. Decide the outcome against the predeclared criteria with failures included.
+
 Freeze a task matrix covering GTK4, Qt6, Gecko, Chromium/Electron tree availability, dense trees, popups/dialogs, failure recovery, original registered launch and concurrent owner activity. Include edit/save/reopen/normal-close tasks, not only RPCs. Keep application/runtime versions, task mix, model/settings, hardware, observation mode, task success definition, cleanup and token accounting fixed or explicitly partition results. Alternate baseline/candidate order to reduce drift. Never include live destructive/account actions merely to collect a benchmark.
 
 The source evaluator is [the module](../src/efficiency-benchmark.ts) and [the CLI](../scripts/efficiency-benchmark.ts):
@@ -107,11 +113,11 @@ bun scripts/efficiency-benchmark.ts summary RUN.json
 bun scripts/efficiency-benchmark.ts compare BASE.json CANDIDATE.json
 ```
 
-The version-1 input is an explicitly measured serial run: `schemaVersion: 1`, `measured: true`, `execution: "serial"`, opaque `runId`, `configId`, `environmentId`, `protocolId`, `elapsedMs >= 1`, and samples with opaque `sampleId`, `taskId`, `outcome` (`success`/`failure`) and positive `durationMs`, plus `outcomeObserved: true` attesting an observed task result rather than a delivery acknowledgement. `configId` binds exact source revision, prepared build and runtime configuration through an opaque identity, with private provenance retained separately. Inputs allow at most 10000 samples; the CLI accepts regular JSON files up to 2 MiB. Optional `retries`, `interventions`, `responseBytes`, `tokens` are nonnegative measured integers, not estimates; tokens require `tokenMeasurementId`. Unknown fields/content are rejected. Elapsed time must cover summed sample duration. Optional metrics require complete coverage. Do not put application text into IDs.
+The version-1 input is an explicitly measured serial run: `schemaVersion: 1`, `measured: true`, `execution: "serial"`, opaque `runId`, `configId`, `environmentId`, `protocolId`, `elapsedMs >= 1`, and samples with opaque `sampleId`, `taskId`, `outcome` (`success`/`failure`) and positive `durationMs`, plus `outcomeObserved: true` attesting an observed task result rather than a delivery acknowledgement. `configId` binds exact source revision, prepared build and runtime configuration through an opaque identity, with private provenance retained separately. Inputs allow at most 10000 samples; the CLI accepts regular JSON files up to 2 MiB. Optional `retries`, `interventions`, `responseBytes`, `tokens` are nonnegative measured integers, not estimates; tokens require `tokenMeasurementId`. The parser checks fields and identifier syntax. The recorder supplies content-free IDs because reports can echo them. Elapsed time must cover summed sample duration. Optional metrics require complete coverage. Do not put application text into IDs.
 
 Comparison requires distinct run IDs, matching environment/protocol/token definition, identical task counts and optional-metric coverage, and at least 20 samples per task in each run. Configuration IDs may differ. Report per-task and aggregate nearest-rank p50/p95 for all/successful samples, successful throughput against full measured elapsed time, failure rate, Wilson95 success interval and observed optional metric totals/means. Missing measurements stay absent, not zero. Wilson intervals assume independent trials; repeated desktop samples may violate that assumption. Output includes `latency`, `successfulLatency`, `successThroughputPerSecond`, `successRateWilson95`, per-task summaries and optional `metrics` (`total`, `meanPerSample`, `nonzeroSampleRate`). Comparisons include absolute/relative deltas and `observedRegressions` direction flags; an undefined percentage has `relativePercent: null`, not an invented zero. Deltas are descriptive, not significance, causality or generalization.
 
-Twenty samples is a parser eligibility floor, not proof of adequate power or tail stability. Predeclare a task-level improvement target and acceptable reliability/intervention bounds before collecting data. Accept a candidate only if it meets those bounds, has no unauthorized side effect and produces source-bound reproducible evidence. Publish sample counts, denominators, failed tasks and limits alongside gains. No populated benchmark result or 80% improvement is established by adding an evaluator.
+Twenty samples per task per run is a comparison eligibility floor, not proof of adequate power or tail stability. Predeclare a task-level improvement target and acceptable reliability/intervention bounds before collecting data. Accept a candidate only if it meets those bounds, has no unauthorized side effect and produces source-bound reproducible evidence. Publish sample counts, denominators, failed tasks and limits alongside gains. No populated benchmark result or 80% improvement is established by adding an evaluator.
 
 ## Test gates and rollout
 
@@ -189,4 +195,4 @@ Subsequent source repair:
 
 Verification: budgeted typecheck passed; default `bun run verify` passed 349 tests, skipped 4 platform-specific cases, failed 0 across 49 files. Owned fixtures cover crop changes, text size races, deadline reuse across resampling, fixed-message privacy, retained four-input receipts and no duplicate dispatch, plus 17 opening-outcome cases. Legacy capture fixtures were updated to accept and assert the shared deadline, without weakening no-input/cleanup checks.
 
-These source fixes have not been re-run against an actual Calculator capture after the recorded visibility change. Warm helper speed, provider-qualified refs, semantic authority, complete cursor/physical visibility and comparative workflow throughput remain open gates. The objective remains active; no achieved 80% gain or Meta account guarantee is claimed.
+These source fixes have not been re-run against an actual Calculator capture after the recorded visibility change. Warm helper speed, provider-qualified refs, semantic authority, complete cursor/physical visibility and comparative workflow throughput remain open gates. The campaign remains frozen. No comparative gain was established.

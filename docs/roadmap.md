@@ -26,12 +26,13 @@ future work, not release blockers or compatibility claims.
    macOS. Each needs platform-native consent, target identity, observable effects,
    visible workspace behavior and lifecycle handling. Windows/macOS metadata
    prototypes are source-only; production handoff/capture/input remain gated
-   until initial window lifetime and actual-host acceptance are qualified.
-   There is no fallback to a browser or another user profile.
+   until the adapter can bind the exact window from creation through handoff
+   and the first operation, and refuse after an identity or lifetime change.
+   Qualify native operations on the actual host and original application.
 4. Run application tasks on real machines for each supported host class. Test
    opening, editing a disposable document, saving, reopening, account continuity
    where relevant, window cleanup and normal owner activity during agent work.
-5. Publish per-operation evidence and failure limits in the support table before
+5. Publish per-operation evidence and failure limits in the [support table](support-tiers.md) for the documented host classes before
    enabling a platform claim. CI, installation and source review are supporting
    checks, not substitutes for real application acceptance.
 
