@@ -127,7 +127,7 @@
     {
       "id": "MV-02",
       "phase": "P1",
-      "title": "Add bounded consented observations and transition/freshness handling",
+      "title": "Add bounded manual observations and transition/freshness handling",
       "dependsOn": [
         "MV-01"
       ],
@@ -141,8 +141,8 @@
       ],
       "deliverables": [
         "ObservationRef identity/geometry/topology epochs, completeness and transition labels",
-        "Latest-value coalescing, consent-isolated immutable cache and strict byte accounting",
-        "Event-aware observation with bounded polling fallback and off/revocation stopping new capture/delivery",
+        "One explicitly requested capture in flight per device across two owner-selected views, using an acknowledged passive route and consent-isolated byte accounting",
+        "No recurring capture on view selection; off and revocation stop scoped capture and delivery, invalidate scoped references and clear local buffers as required by the safety specification",
         "No all-screen capture, content telemetry or retained image queue",
         "Requested vs actual fallback format and text/image temporal consistency are truthful; text-only grants refuse image fallback and cursor-overlay rendering is qualified"
       ],
@@ -159,7 +159,7 @@
     {
       "id": "MV-03",
       "phase": "P1",
-      "title": "Expose host-neutral read-only status and human controls",
+      "title": "Expose minimal owner status and human controls for manual reads",
       "dependsOn": [
         "MV-02"
       ],
@@ -169,13 +169,12 @@
         "src/cli.ts",
         "desktop/panel.py",
         "tests/multi-view-status.test.ts (proposed)",
-        "scripts/verify-desktop.ts",
-        "Separately authorized host-adapter repository, if selected"
+        "scripts/verify-desktop.ts"
       ],
       "deliverables": [
-        "Versioned bounded events with sequence-gap requery and safe rendered labels",
-        "Two-view cards showing actual status, age/completeness/scope and explicit stop/takeover",
-        "No UI-created authority, automatic new agent, DSH server replacement or hidden view"
+        "Use the existing owner status surface to show each approved view's actual status, age, completeness and scope",
+        "Provide explicit owner stop or takeover through the approved control path",
+        "Status renders labels safely and grants no authority, starts no recurring capture and creates no hidden view"
       ],
       "status": "planned",
       "runtimeAcceptance": false,
@@ -189,7 +188,7 @@
     {
       "id": "MV-04",
       "phase": "P1",
-      "title": "Qualify read-only two-view behavior and feature-off parity",
+      "title": "Qualify the manual two-view pilot and feature-off parity",
       "dependsOn": [
         "MV-02",
         "MV-03"
@@ -203,6 +202,8 @@
       "deliverables": [
         "Deterministic hotplug/resize/scroll/navigation/reconnect/pressure fault tests",
         "No focus/pointer changes or unapproved observation; partial/cross-view skew remains truthful",
+        "Verify two exact owner-selected original application windows on a prepared Linux route; confirm explicit passive capture, revocation and reader/provider drain within scoped bounds",
+        "Record the scoped result at MV-GATE-01 independently of writer, periodic observation and delegated-reader qualification",
         "Initial feature-off creates no subscriptions/models/workers; no live desktop effect claim from fixtures"
       ],
       "status": "planned",
@@ -417,8 +418,7 @@
       "phase": "P4",
       "title": "Measure, publish qualified limits and execute opt-in rollback drill",
       "dependsOn": [
-        "MV-09",
-        "MV-10"
+        "MV-09"
       ],
       "expectedWriteScopes": [
         "Benchmark/acceptance harness selected in MV-00",
@@ -430,7 +430,8 @@
         "Start with at least 20 paired cold and warm pilot samples per equivalent scenario, counterbalance and expand by predeclared precision/confidence rules before tail/regression release decisions; count failures and verification cost",
         "Best/typical/worst completed-task time, tails, tokens, frame bytes, memory/CPU, waits and owner effects",
         "Predeclared regression budgets, exact app/build matrix and no universal savings claim",
-        "Feature-disable/drain/rollback drill and source/runtime cohort checks before any release"
+        "Feature-disable/drain/rollback drill and source/runtime cohort checks before any release",
+        "Publish and roll out only qualified capability subsets; periodic observation needs its own qualification and delegation requires MV-GATE-03 only when included"
       ],
       "status": "planned",
       "runtimeAcceptance": false,
