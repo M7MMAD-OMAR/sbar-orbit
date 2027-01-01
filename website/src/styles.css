@@ -70,3 +70,10 @@ html{scroll-padding-top:120px}
 .install-platform { display:flex; gap:6px; padding:16px 20px 0; flex-wrap:wrap; }
 .install-platform button { border:1px solid var(--line); border-radius:8px; padding:8px 12px; background:transparent; color:inherit; font:inherit; cursor:pointer; }
 .install-platform button[aria-pressed="true"] { background:var(--ink); color:var(--paper); border-color:var(--ink); }
+
+.documentation h1 { margin-block-end: 28px; }
+.documentation-guides { padding: 0; margin: 0; list-style: none; border-block-start: 1px solid var(--line); }
+.documentation-guides li { padding-block: 22px; border-block-end: 1px solid var(--line); }
+.documentation-guides h2 { font-size: clamp(21px, 3vw, 29px); letter-spacing: normal; }
+.documentation-guides h2 a { text-decoration: underline; text-underline-offset: 4px; }
+.documentation-guides p { margin-block-start: 8px; }

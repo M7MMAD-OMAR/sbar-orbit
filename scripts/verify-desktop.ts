@@ -3,6 +3,7 @@ export {};
 const requested = process.argv.slice(2);
 const files = requested.length ? requested : [
   "tests/mcp-conversation-scope.test.ts", "tests/platform-native.test.ts", "tests/platform-native-routing.test.ts",
+  "tests/bilingual-docs.test.ts", "tests/cli-language.test.ts",
   "tests/native-qt-widget.test.ts", "tests/native-capture-uv.test.ts", "tests/ghostinput-no-session-lock.test.ts",
   "tests/native-semantic.test.ts", "tests/session-semantic.test.ts",
   "tests/architecture.test.ts", "tests/native-only.test.ts", "tests/native-window-geometry.test.ts", "tests/native-open.test.ts", "tests/native-owner-reveal.test.ts", "tests/session-owner-reveal.test.ts", "tests/workspace-allocation.test.ts", "tests/workspace-opening-safety.test.ts", "tests/native-workspace-inventory.test.ts", "tests/native-workspace-open-guard.test.ts", "tests/native-opening-identity.test.ts", "tests/native-opening-admission.test.ts", "tests/native-opening-gate.test.ts", "tests/native-opening-premap.test.ts", "tests/native-existing.test.ts",

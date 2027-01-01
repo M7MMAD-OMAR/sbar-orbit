@@ -58,4 +58,4 @@ application/account and concurrent-owner compatibility remain unproven. See
 The owner ended the current campaign on 6 November 2026 and requested release
 0.4.4. Issues #24, #26, #28, #29 and #32 are completed within the measured scope.
 Issues #25, #30, #31 and #34 close with the remaining acceptance or implementation
-deferred, not falsely completed. See [the release record](release-0.4.4.md).
+deferred, not falsely completed. See [the release record](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.4.4.md).

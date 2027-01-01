@@ -26,6 +26,29 @@ print(json.dumps({"gtk": "gi" in sys.modules, "build": callable(p.build_settings
   expect(result.gtk).toBe(false);
 });
 
+test("panel language survives settings reload and honors a launch override", async () => {
+  const result = await python(`import json, os, tempfile
+from pathlib import Path
+import orbit_settings as s, panel_about as about, panel_settings as page, panel_text as copy
+with tempfile.TemporaryDirectory() as directory:
+    path = str(Path(directory) / "panel.json")
+    settings, _ = s.load(path)
+    os.environ["LANG"] = "ar_AE.UTF-8"
+    system = copy.select_language(settings["language"])
+    settings["language"], note = s.coerce("language", "EN")
+    assert note is None and s.save(settings, path) is None
+    saved = copy.select_language(s.load(path)[0]["language"])
+    english = [page.language_of(), about.language_of(), copy.text("settings")]
+    os.environ["ORBIT_PANEL_LANG"] = "ar_AE"
+    override = [copy.language(), page.language_of(), about.language_of(), copy.text("settings")]
+    print(json.dumps({"system": system, "saved": saved, "english": english, "override": override,
+        "applies": s.BY_KEY["language"]["applies"], "invalid": s.coerce("language", "fr")[0]}))`);
+  expect(result).toEqual({
+    system: "ar", saved: "en", english: ["en", "en", "Settings"], override: ["ar", "ar", "ar", "الإعدادات"],
+    applies: "restart", invalid: null,
+  });
+});
+
 test("the page groups the schema's own settings, in the page's language", async () => {
   const out = await python(`import json, orbit_settings as s, panel_settings as p
 print(json.dumps({

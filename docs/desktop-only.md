@@ -1,5 +1,7 @@
 # Original application contract
 
+[العربية](ar/desktop-only.md)
+
 For ordinary web tasks, prefer the AI host's built-in browser or its normal web
 tools. Orbit provides native desktop application control, not a browser-specific
 session backend. Use Orbit for original installed desktop application tasks. Use

@@ -26,5 +26,5 @@ sidecar. Keep the extracted versioned directory when installing its launcher.
 
 Native application acceptance remains Linux with Hyprland. This release adds no
 Windows/macOS native control, other-compositor adapter, Windows installer or
-measured efficiency gain. The deferred work recorded in [0.4.4](release-0.4.4.md)
+measured efficiency gain. The deferred work recorded in [0.4.4](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.4.4.md)
 remains deferred.

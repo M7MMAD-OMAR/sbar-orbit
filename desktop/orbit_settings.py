@@ -24,7 +24,7 @@ import sys
 EDGE_NAMES = ("left", "right", "top", "bottom")
 STYLES = ("mark", "bar", "dot", "count")
 STATE_KEYS = ("idle", "working", "paused", "offline")
-GROUPS = ("Startup", "Placement", "The mark", "Working glow", "Motion and blending", "Notifications")
+GROUPS = ("Startup", "Interface", "Placement", "The mark", "Working glow", "Motion and blending", "Notifications")
 SETTINGS_PATH = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "sbar-orbit", "panel.json")
 
 
@@ -33,6 +33,7 @@ SETTINGS_PATH = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expand
 # repeat the group's name in its own terms.
 GROUP_TERMS = {
     "Startup": "بدء تشغيل إقلاع",
+    "Interface": "واجهة عرض",
     "Placement": "مكان موضع تموضع",
     "The mark": "العلامة الشعار المؤشر",
     "Working glow": "توهج إضاءة أثناء العمل",
@@ -48,8 +49,7 @@ def setting(key, group, label, default, kind, description, terms, choices=None, 
 
     `applies` says when a change reaches the thing it changes: "now" for what the running panel reloads
     from the file, "handoff" for what the worker reads once when it takes a window (the glow settings,
-    per docs/desktop-guide.md). A page that draws the setting says which, instead of a switch that
-    appears to do nothing."""
+    per docs/desktop-guide.md), and "restart" for settings read at panel startup."""
     return {"key": key, "group": group, "label": label, "default": default, "kind": kind,
             "description": description, "terms": tuple(terms), "choices": choices, "bounds": bounds,
             "stored": stored, "applies": applies}
@@ -61,6 +61,9 @@ def setting(key, group, label, default, kind, description, terms, choices=None, 
 # The search terms above are already carried in both languages for the same reason.
 ARABIC = {
     "Startup": "بدء التشغيل",
+    "Interface": "الواجهة",
+    "Interface language": "لغة الواجهة",
+    "Choose the language of the desktop panel.": "اختر لغة لوحة سطح المكتب.",
     "Placement": "الموضع",
     "The mark": "العلامة",
     "Working glow": "توهج العمل",
@@ -111,6 +114,10 @@ SCHEMA = (
             ["autostart", "auto start", "startup", "boot", "login", "start", "service", "systemd", "enable", "launch",
              "بدء", "تشغيل", "تلقائي", "إقلاع", "دخول", "خدمة", "عند التشغيل"],
             stored=False),
+    setting("language", "Interface", "Interface language", "system", "choice",
+            "Choose the language of the desktop panel.",
+            ["language", "locale", "English", "Arabic", "RTL", "لغة", "العربية", "الإنجليزية", "النظام"],
+            choices=("system", "ar", "en"), applies="restart"),
     setting("edge", "Placement", "Screen edge", "right", "choice",
             "Which edge of the screen the mark is docked to.",
             ["edge", "side", "left", "right", "top", "bottom", "place", "position", "move",

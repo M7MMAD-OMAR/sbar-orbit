@@ -1,10 +1,61 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
-<title>Orbit</title><link rel="stylesheet" href="app.css"></head>
-<body><main><header><span class="mark">O</span><div><h1>Orbit</h1><p>Windows desktop application</p></div><span id="version" class="version">Loading version</span></header>
-<section class="notice"><strong>Application control is not available on Windows yet.</strong><p>This native Orbit window manages installation, diagnostics and updates. A working GUI is not evidence of a Windows desktop-control adapter.</p></section>
-<section><h2>Your installation</h2><p>Per-user installation. The original browser, application profiles and existing agent sessions are not copied or replaced.</p><div class="actions"><button data-command="status">Refresh status</button><button data-command="doctor">Run diagnostics</button><button data-command="version">Version information</button><button data-command="connector-config">MCP configuration</button></div></section>
-<section><h2>Automatic updates</h2><p>GUI and CLI releases are staged together. Activation waits for managed session safety checks. A background update never opens or focuses a new Orbit window.</p><div class="actions"><button data-command="update-status">Update status</button><button data-command="update-check">Check for updates</button><button data-command="updates-on">Enable automatic updates</button><button data-command="updates-off">Disable automatic updates</button></div><p class="muted">Publisher signing is not configured for this build. The installer and application are unsigned. Microsoft WebView2 Evergreen is a separate prerequisite; Orbit does not install it silently.</p></section>
-<section class="output"><div class="output-title"><h2 id="result-title">Status</h2><span id="busy" role="status" aria-live="polite"></span></div><pre id="result" tabindex="0">Ready.</pre></section>
-<footer>Observation and input acknowledgements are not proof of application acceptance. No semantic actions or retained accessibility references are enabled by this window.</footer></main><script src="app.js"></script></body></html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <title>Orbit</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <main>
+    <header>
+      <span class="mark" aria-hidden="true">O</span>
+      <div><h1>Orbit</h1><p data-copy="subtitle">Windows desktop application</p></div>
+      <span id="version" class="version"><span id="version-label">Loading version</span> <bdi id="version-number" dir="ltr" hidden></bdi></span>
+      <label class="language">
+        <span data-copy="language">Language</span>
+        <select id="language">
+          <option value="system" data-copy="systemLanguage">System language</option>
+          <option value="ar" lang="ar" dir="rtl">العربية</option>
+          <option value="en" lang="en" dir="ltr">English</option>
+        </select>
+      </label>
+    </header>
+    <section class="notice">
+      <strong data-copy="notice">Application control is not available on Windows yet.</strong>
+      <p data-copy="noticeDetail">This Orbit window manages installation, diagnostics and updates.</p>
+    </section>
+    <section>
+      <h2 data-copy="installation">Your installation</h2>
+      <p data-copy="installationDetail">Orbit installs for your user account and leaves your browser, application profiles and existing agent sessions in place.</p>
+      <div class="actions">
+        <button type="button" data-command="status" data-copy="status">Refresh status</button>
+        <button type="button" data-command="doctor" data-copy="doctor">Run diagnostics</button>
+        <button type="button" data-command="version" data-copy="showVersion">Version information</button>
+        <button type="button" data-command="connector-config" data-copy="connectorConfig">MCP configuration</button>
+      </div>
+    </section>
+    <section>
+      <h2 data-copy="updates">Automatic updates</h2>
+      <p data-copy="updatesDetail">Orbit prepares app and command-line updates together. Activation waits for the session safety checks to pass. Background updates run without opening or focusing an Orbit window.</p>
+      <div class="actions">
+        <button type="button" data-command="update-status" data-copy="updateStatus">Update status</button>
+        <button type="button" data-command="update-check" data-copy="updateCheck">Check for updates</button>
+        <button type="button" data-command="updates-on" data-copy="updatesOn">Enable automatic updates</button>
+        <button type="button" data-command="updates-off" data-copy="updatesOff">Disable automatic updates</button>
+      </div>
+      <p class="muted" data-copy="prerequisites">The installer and app are unsigned. Install Microsoft WebView2 Evergreen separately before running Orbit.</p>
+    </section>
+    <section class="output" aria-labelledby="result-title">
+      <div class="output-title">
+        <h2 id="result-title" data-copy="resultTitle">Action result</h2>
+        <span id="busy" role="status"></span>
+      </div>
+      <div id="result-message"></div>
+      <pre id="result" tabindex="0" dir="ltr" hidden></pre>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 # Current native support
 
+[العربية](ar/support-tiers.md)
+
 Updated 6 November 2026. This table describes the current native-only implementation.
 Retired browser and private desktop measurements do not establish current support.
 

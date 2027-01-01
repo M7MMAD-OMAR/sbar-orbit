@@ -1,5 +1,7 @@
 # Agent connectors
 
+[العربية](ar/connectors.md)
+
 Orbit exposes native application discovery and opening on an explicitly selected
 numbered workspace. Original browsers and terminals use the same native route.
 Private desktop creation, profile copies and browser viewers are absent. See [the native contract](desktop-only.md).

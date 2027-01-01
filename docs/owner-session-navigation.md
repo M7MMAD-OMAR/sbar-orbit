@@ -1,5 +1,7 @@
 # Owner-directed session navigation
 
+[العربية](ar/owner-session-navigation.md)
+
 Owner requirement, 5 November 2026: background work and screenshots must not
 switch the desktop or focus a window. Clicking a session card should navigate
 to that session's exact retained native window.

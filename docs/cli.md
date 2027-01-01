@@ -1,5 +1,7 @@
 # Native application CLI
 
+[العربية](ar/cli.md)
+
 Use `./bin/sbar-orbit` from this checkout or the installed `sbar-orbit` launcher.
 Original installed applications, including browser and terminal registrations,
 use visible numbered workspaces. Private desktop sessions are absent. See [the contract](desktop-only.md).

@@ -1,5 +1,7 @@
 # Orbit
 
+[العربية](docs/ar/README.md)
+
 [Latest published release: 0.4.5](https://github.com/M7MMAD-OMAR/sbar-orbit/releases/tag/v0.4.5)
 | [Release notes and deferred work](docs/release-0.4.5.md) | [Changelog](CHANGELOG.md)
 

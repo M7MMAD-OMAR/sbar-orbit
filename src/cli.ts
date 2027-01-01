@@ -5,6 +5,8 @@ import { ConversationUsage } from "./conversation-usage";
 import { observationOptions, saveObservation } from "./observation-output";
 import { writeCliOutput } from "./cli-output";
 import { configureCaller } from "./caller";
+import { commandLanguage } from "./command-language";
+import { arabicCliError, arabicReadiness } from "./cli-messages";
 
 /**
  * The action document for `act`, from an argument, a file, or standard input.
@@ -261,9 +263,24 @@ try {
     const { nativeStateRoot } = await import("./native-prepare");
     const { diagnoseNative } = await import("./native-readiness");
     const report = await diagnoseNative(nativeStateRoot());
-    const lines = report.ready ? ["OK: compositor, plan, plugin build and loaded plugin agree."] : [];
-    for (const problem of report.problems) lines.push(`${problem.blocking ? "BLOCKING" : "NOTE"} ${problem.code}: ${problem.message}`, `  Fix: ${problem.fix}`);
-    if (report.lastRefresh && !report.lastRefresh.ok) lines.push(`NOTE last native-refresh failed at ${report.lastRefresh.at}: ${report.lastRefresh.message}`);
+    const arabic = commandLanguage() === "ar";
+    const lines: string[] = [];
+    if (report.ready) lines.push(arabic ? "يتطابق مدير العرض مع إعداد التحكم والإضافة المبنية والمحملة."
+      : "OK: compositor, plan, plugin build and loaded plugin agree.");
+    for (const problem of report.problems) {
+      if (arabic) {
+        lines.push(problem.code, problem.blocking ? "يتعذر بدء التحكم." : "ملاحظة.");
+        if (Object.hasOwn(arabicReadiness, problem.code)) lines.push(arabicReadiness[problem.code]!);
+        lines.push("  تفاصيل التشخيص والإجراء المقترح", `  ${problem.message}`, `  ${problem.fix}`);
+      } else {
+        lines.push(`${problem.blocking ? "BLOCKING" : "NOTE"} ${problem.code}: ${problem.message}`, `  Fix: ${problem.fix}`);
+      }
+    }
+    if (report.lastRefresh && !report.lastRefresh.ok) {
+      const { at, message } = report.lastRefresh;
+      if (arabic) lines.push("تعذر تحديث إعداد التحكم في المحاولة الأخيرة.", `  ${at}: ${message}`);
+      else lines.push(`NOTE last native-refresh failed at ${at}: ${message}`);
+    }
     console.log(lines.join("\n"));
     process.exitCode = report.ready ? 0 : 1;
   } else if (command === "native-plugin") {
@@ -502,9 +519,13 @@ try {
   // uniform one. ORBIT_DEBUG=1 adds the stack for the case where the message alone is not enough.
   const message = error instanceof OrbitError ? error.message
     : `Command failed: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]?.slice(0, 300)}`;
-  console.error(JSON.stringify({ ok: false, error: { code: error instanceof OrbitError ? error.code : "CLI_ERROR",
-    diagnosticId: error instanceof OrbitError ? error.diagnosticId : undefined,
-    message,
-    ...(process.env.ORBIT_DEBUG && error instanceof Error && error.stack ? { stack: error.stack.split("\n").slice(0, 8) } : {}) } }));
+  const code = error instanceof OrbitError ? error.code : "CLI_ERROR";
+  const diagnosticId = error instanceof OrbitError ? error.diagnosticId : undefined;
+  if (!process.env.ORBIT_DEBUG && process.stderr.isTTY && commandLanguage() === "ar")
+    console.error(arabicCliError(code, message, diagnosticId));
+  else
+    console.error(JSON.stringify({ ok: false, error: { code, diagnosticId,
+      message,
+      ...(process.env.ORBIT_DEBUG && error instanceof Error && error.stack ? { stack: error.stack.split("\n").slice(0, 8) } : {}) } }));
   process.exitCode = 1;
 }

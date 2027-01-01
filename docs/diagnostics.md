@@ -1,5 +1,7 @@
 # Native diagnostics
 
+[العربية](ar/diagnostics.md)
+
 Use `sbar-orbit doctor`, `sbar-orbit doctor --report` and `sbar-orbit diagnostics`
 for the current broker and environment report. Installation and capability
 metadata are separate from real application acceptance. A healthy service is not

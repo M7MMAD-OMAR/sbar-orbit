@@ -36,6 +36,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import orbit_settings  # noqa: E402
+from panel_text import language as panel_language  # noqa: E402
 
 LRI, PDI = "\u2066", "\u2069"
 CHANGE_DELAY_MS = 220
@@ -46,6 +47,7 @@ UI = {
         "title": "Settings", "search": "Search settings", "reset": "Reset", "reset_all": "Reset all",
         "reset_all_ask": "Put every setting back to its default?", "confirm": "Reset", "cancel": "Cancel",
         "now": "Applies now", "handoff": "Applies at the next handoff",
+        "restart": "Applies after the panel restarts",
         "path": "Settings file", "copy": "Copy path", "copied": "Copied", "saved": "Saved", "none": "No setting matches that.",
         "automatic": "Automatic", "accent": "Follow the desktop accent", "preview": "Preview",
         "checking": "Checking", "no_launcher": "Could not reach the launcher, so this cannot be changed here.",
@@ -56,6 +58,7 @@ UI = {
         "title": "الإعدادات", "search": "ابحث في الإعدادات", "reset": "استعادة", "reset_all": "استعادة الكل",
         "reset_all_ask": "هل تعيد كل إعداد إلى قيمته الافتراضية؟", "confirm": "استعادة", "cancel": "إلغاء",
         "now": "يسري فورا", "handoff": "يسري عند التسليم التالي",
+        "restart": "يسري بعد إعادة تشغيل اللوحة",
         "path": "ملف الإعدادات", "copy": "انسخ المسار", "copied": "تم النسخ", "saved": "تم الحفظ", "none": "لا يوجد إعداد يطابق ذلك.",
         "automatic": "تلقائي", "accent": "اتبع لون سطح المكتب", "preview": "معاينة",
         "checking": "جار الفحص", "no_launcher": "تعذر الوصول إلى المشغل، لذلك لا يمكن تغيير هذا من هنا.",
@@ -66,12 +69,13 @@ UI = {
 # The words for the values a choice can take. Not in the schema's ARABIC table because they are values,
 # not settings; they sit beside the page that shows them.
 CHOICES_AR = {
+    "system": "لغة النظام", "ar": "العربية", "en": "English",
     "left": "يسار", "right": "يمين", "top": "أعلى", "bottom": "أسفل",
     "mark": "الشعار", "bar": "كبسولة", "dot": "نقطة", "count": "عدد",
     "idle": "ساكن", "working": "يعمل", "paused": "متوقف مؤقتا", "offline": "غير مشغل",
 }
 CHOICES_EN = {"mark": "Logo", "bar": "Capsule", "dot": "Dot", "count": "Count", "idle": "Idle", "working": "Working",
-              "paused": "Paused", "offline": "Offline"}
+              "paused": "Paused", "offline": "Offline", "system": "System language", "ar": "العربية", "en": "English"}
 
 CSS = b"""
 @define-color orbit_set_fg @window_fg_color;
@@ -102,8 +106,7 @@ def language_of(app=None, language=None):
     for chosen in (language, getattr(app, "language", None)):
         if chosen in UI:
             return chosen
-    locale = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "").lower()
-    return "ar" if locale.startswith("ar") else "en"
+    return panel_language()
 
 
 def text(language, key):
@@ -125,7 +128,7 @@ def choice_name(value, language):
 
 def applies_text(entry, language):
     """When a change reaches the thing it changes, said on the row."""
-    return text(language, "handoff" if entry.get("applies") == "handoff" else "now")
+    return text(language, entry.get("applies", "now"))
 
 
 def grouped(query="", language="en"):
@@ -315,7 +318,7 @@ def build_settings_page(app=None, path=None, language=None, autostart=None):
             box.add_css_class("orbit-set-row")
             box.append(label(name, "orbit-set-label"))
             box.append(label(description, "orbit-set-desc"))
-            chip = label(applies_text(entry, lang), "orbit-set-chip", "handoff" if entry["applies"] == "handoff" else "now")
+            chip = label(applies_text(entry, lang), "orbit-set-chip", "now" if entry["applies"] == "now" else "handoff")
             chip.set_tooltip_text(text(lang, "lease") if entry["applies"] == "handoff" else "")
             box.append(chip)
             error = label("", "orbit-set-error")

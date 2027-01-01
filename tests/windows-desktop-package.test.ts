@@ -2,12 +2,93 @@ import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { runInNewContext } from "node:vm";
 import { prepareWindowsPayload, auditPublicWindowsPayload, copyExclusiveTree, windowsDesktopArtifactName, windowsOverlayPath, WINDOWS_MANIFEST } from "../scripts/package-windows";
 import { desktopSourceDigest, parseDesktopManifest, validateDesktopPayload, validatePublicDesktopOverlay } from "../src/windows-desktop-update";
 import { fixtureVersions } from "../scripts/windows-desktop-acceptance";
 import { parseRuntimeSource, runtimeDescriptorId } from "../src/windows-runtime-source";
 import runtimeVector from "./fixtures/windows-runtime-source-v2.json";
 import { DEPENDENCY_INVENTORY, parseWindowsDependencies } from "../src/windows-dependencies";
+
+test("desktop locale persists and changes UI direction without translating the WebView command protocol", async () => {
+  const ui = new URL("../desktop/windows/ui/", import.meta.url);
+  const html = await Bun.file(new URL("index.html", ui)).text();
+  const script = await Bun.file(new URL("app.js", ui)).text();
+  type EventHandler = (event?: { data: unknown }) => void;
+  function element(textContent = "", dataset: Record<string, string> = {}) {
+    const events = new Map<string, EventHandler>();
+    return {
+      textContent, dataset, value: "", hidden: false, disabled: false,
+      addEventListener(name: string, handler: EventHandler) { events.set(name, handler); },
+      fire(name: string, event?: { data: unknown }) { events.get(name)?.(event); },
+    };
+  }
+  const copied = [...html.matchAll(/data-copy="([^"]+)">([^<]*)</g)].map(match =>
+    element(match[2], { copy: match[1]! }));
+  const buttons = [...html.matchAll(/data-command="([^"]+)"/g)].map(match =>
+    element("", { command: match[1]! }));
+  const fields = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(match => [match[1]!, element()]));
+  const get = (id: string) => fields.get(id)!;
+  const documentElement = { lang: "", dir: "" };
+  const navigator = { language: "en-US" };
+  const storage = new Map([["orbit.language", "ar"]]);
+  const sent: { id: string; command: string }[] = [];
+  const webview = {
+    ...element(),
+    postMessage(message: { id: string; command: string }) { sent.push(message); },
+  };
+  const window = {
+    ...element(),
+    localStorage: {
+      getItem(key: string) { return storage.get(key); },
+      setItem(key: string, value: string) { storage.set(key, value); },
+    },
+    chrome: { webview },
+  };
+  runInNewContext(script, {
+    document: {
+      documentElement,
+      getElementById: get,
+      querySelectorAll(selector: string) { return selector === "[data-copy]" ? copied : buttons; },
+    },
+    navigator,
+    window,
+  });
+
+  expect(documentElement).toEqual({ lang: "ar", dir: "rtl" });
+  expect(copied).not.toHaveLength(0);
+  for (const item of copied) expect(item.textContent).toMatch(/\p{Script=Arabic}/u);
+  expect(sent).toEqual([{ id: "1", command: "version" }]);
+  const commandsDisabled = () => buttons.every(button => button.disabled);
+  expect(commandsDisabled()).toBe(true);
+  const receive = (data: unknown) => webview.fire("message", { data });
+  receive({ id: "wrong", command: "version", ok: true, result: { version: "discard" } });
+  expect(commandsDisabled()).toBe(true);
+  const payload = { version: "0.4.5", platform: "windows-x64", nativeApplicationControl: "unsupported" };
+  receive({ id: "1", command: "version", ok: true, result: payload });
+  expect(commandsDisabled()).toBe(false);
+  expect(get("version-label").textContent).toBe("الإصدار");
+  expect(get("version-number").textContent).toBe(payload.version);
+  expect(JSON.parse(get("result").textContent)).toEqual(payload);
+
+  get("language").value = "en";
+  get("language").fire("change");
+  expect(documentElement).toEqual({ lang: "en", dir: "ltr" });
+  expect(storage.get("orbit.language")).toBe("en");
+  expect(get("version-label").textContent).toBe("Version");
+  expect(get("version-number").textContent).toBe(payload.version);
+  buttons.find(button => button.dataset.command === "doctor")!.fire("click");
+  expect(sent[1]).toEqual({ id: "2", command: "doctor" });
+  receive({ id: "2", command: "doctor", ok: false, error: "diagnostic failure" });
+  expect(get("result").hidden).toBe(true);
+  expect(get("result-message").textContent).toContain("could not complete");
+  get("language").value = "system";
+  get("language").fire("change");
+  navigator.language = "ar-AE";
+  window.fire("languagechange");
+  expect(documentElement).toEqual({ lang: "ar", dir: "rtl" });
+  expect(get("result-message").textContent).toContain("تعذر تنفيذ الإجراء");
+});
 
 test("offline activation fixture versions are new private assemblies, never public release evidence", () => {
   expect(fixtureVersions("0.4.3", "12345")).toEqual({ activation: "0.4.4-ci.activation.12345", rollback: "0.4.4-ci.rollback.12345" });

@@ -1,5 +1,7 @@
 # Native application architecture
 
+[العربية](ar/architecture.md)
+
 The broker accepts owner-only RPC, MCP and CLI clients. Discovery reads installed
 registrations and current-user metadata. `native.open` accepts an exact registered
 applicationId and an explicit visible numbered workspace, not arbitrary arguments.
@@ -38,8 +40,9 @@ return on resume. A short click ring marks actual input; only the latest
 interaction pointer is drawn on each monitor. A new cross-client portal dialog
 with a verified compositor parent follows the controlled workspace before
 mapping, with placement only. Input requires its own exact handoff. Existing
-unrelated dialogs are preserved. New same-client windows receive a floating size request and
-workspace rule; toolkit constraints can change the actual size. Observe and verify
+unrelated dialogs are preserved. Only the first verified top-level of a fresh
+launch receives requested geometry. Verified child windows retain their own
+dimensions. Toolkit constraints can change the actual size. Observe and verify
 actual geometry. `close-window` requests exact normal closure. Stop hands control
 back and leaves applications open. No shared application process is killed.
 
@@ -54,9 +57,9 @@ flowchart TD
     Agent[Agent via MCP or CLI] --> Broker[Orbit broker]
     Broker --> Registration[Original installed registration]
     Registration --> Launch[Normal owner launch]
-    Launch --> Identity{Window evidence}
-    Identity -->|Ancestry, scope or exact activation token| Placement[Numbered workspace and measured floating size]
-    Identity -->|Shared process only| Candidate[Unmodified candidate, initiating request unproven]
+    Launch --> Identity{Window identity and placement evidence}
+    Identity -->|Matching receipt and actual sample| Placement[Numbered workspace and measured floating size]
+    Identity -->|Incomplete evidence| Candidate[Candidate for inspection]
     Placement --> Handoff[Exact client handoff]
     Candidate --> Inspection[Inspect before explicit handoff]
     Inspection --> Handoff

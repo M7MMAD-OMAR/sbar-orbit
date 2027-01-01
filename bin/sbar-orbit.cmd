@@ -118,30 +118,8 @@ echo Linux only. Standalone browser sessions are retired; native Windows desktop
 exit /b 2
 
 :help
-echo Sbar Orbit, desktop application control ^(Windows adapter not implemented^)
-echo.
-echo   sbar-orbit serve               Start the broker with the shared job object budget
-echo   sbar-orbit status              Sessions, tabs and windows
-echo   sbar-orbit status --watch      Print a line whenever that changes
-echo   sbar-orbit doctor              Inspect the running broker and its resources
-echo   sbar-orbit doctor --report     Host class and capabilities, needs no broker
-echo   sbar-orbit preflight           Check prerequisites without starting anything
-echo   sbar-orbit clean               Remove workspaces no running broker owns
-echo   sbar-orbit diagnostics         Prepare a private report and an issue link
-echo   sbar-orbit connector-config    Print MCP configuration for an agent host
-echo   sbar-orbit connector-config --no-launcher
-echo                                  For a host that cannot spawn a .cmd
-echo   sbar-orbit mcp                 Run the stdio MCP adapter
-echo.
-echo   sbar-orbit autostart status    Whether the broker starts when you log in
-echo   sbar-orbit autostart enable PATH^|disable
-echo                                  Register or remove the per user logon task
-echo.
-echo Linux only, and refused here by name rather than failing later: service, panel,
-echo settings, config. See docs\support-tiers.md for what Windows can and cannot do.
-echo.
-echo ORBIT_SOCKET selects another broker; without it the managed socket under %%LOCALAPPDATA%% is used.
-exit /b 0
+"%orbit_bun_executable%" run "%orbit_root%\src\cli-help.ts"
+exit /b %errorlevel%
 
 :missing_pinned_bun
 echo Orbit: the pinned ORBIT_BUN runtime does not exist. Reinstall with the intended Bun runtime. 1>&2

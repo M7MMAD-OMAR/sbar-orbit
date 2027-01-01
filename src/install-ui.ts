@@ -29,6 +29,19 @@ export const offerings = [
   "The broker runs inside the shared CPU and memory budget.",
 ];
 
+export const arabicOfferings = [
+  "افتح التطبيقات الأصلية على مساحة عمل مرقمة تحددها.",
+  "تحتفظ التطبيقات بإعداداتها المعتادة وتبقى مفتوحة.",
+  "تستخدم المتصفحات والطرفيات المسجلة حالة تطبيقاتك المعتادة.",
+  "يتطلب الإدخال والتقاط الصور تسليم التحكم صراحة وتجهيز إضافة متوافقة.",
+  "لكل طلب معرف ثابت، ويحفظ أوربت القرارات في السجل.",
+  "يعمل مدير الجلسات ضمن حدود مشتركة لاستهلاك المعالج والذاكرة.",
+];
+
+const arabicStates: Record<StepState, string> = {
+  pending: "في الانتظار", running: "قيد التنفيذ", done: "اكتمل", skipped: "تم التجاوز", failed: "تعذر التنفيذ",
+};
+
 const glyph: Record<StepState, string> = { pending: "○", running: "◐", done: "✔", skipped: "·", failed: "✘" };
 const spinner = ["◐", "◓", "◑", "◒"];
 const color = { dim: "\x1b[2m", bold: "\x1b[1m", green: "\x1b[32m", red: "\x1b[31m", yellow: "\x1b[33m", cyan: "\x1b[36m", reset: "\x1b[0m" };
@@ -41,7 +54,8 @@ function paint(text: string, code: string, enabled: boolean) {
   return enabled ? `${code}${text}${color.reset}` : text;
 }
 
-function seconds(ms: number) {
+function seconds(ms: number, arabic: boolean) {
+  if (arabic) return ms < 1000 ? `${ms} مللي ثانية` : `${(ms / 1000).toFixed(1)} ثانية`;
   return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
@@ -53,7 +67,8 @@ export class InstallDisplay {
   private steps: StepView[] = [];
   private note = "";
   private live: boolean;
-  constructor(private write: (text: string) => void = text => process.stdout.write(text), live = supportsDisplay()) {
+  constructor(private write: (text: string) => void = text => process.stdout.write(text), live = supportsDisplay(),
+    private readonly arabic = false) {
     this.live = live;
   }
 
@@ -61,7 +76,8 @@ export class InstallDisplay {
     // A copy, because the caller mutates its own views in place and a shared reference would make
     // every comparison against "what it was before" compare a value with itself.
     this.steps = steps.map(step => ({ ...step }));
-    this.write(`${paint(mark.join("\n"), color.cyan, this.live)}\n\n`);
+    const banner = this.arabic ? "   ◯ · صبار أوربت\n       تطبيقاتك الأصلية على مساحة العمل التي تختارها." : mark.join("\n");
+    this.write(`${paint(banner, color.cyan, this.live)}\n\n`);
     if (!this.live) return;
     this.steps = steps;
     this.write("\x1b[?25l");
@@ -76,7 +92,7 @@ export class InstallDisplay {
         const previous = this.steps.find(known => known.id === step.id);
         if (previous && previous.state === step.state) continue;
         if (step.state === "running") this.write(`  ${step.title} ...\n`);
-        else if (step.state !== "pending") this.write(`  ${glyph[step.state]} ${step.title}: ${step.detail || step.state}\n`);
+        else if (step.state !== "pending") this.write(`  ${glyph[step.state]} ${step.title}: ${step.detail || (this.arabic ? arabicStates[step.state] : step.state)}\n`);
       }
       this.steps = steps.map(step => ({ ...step }));
       return;
@@ -99,7 +115,7 @@ export class InstallDisplay {
       const icon = step.state === "running" ? (spinner[this.frame % spinner.length] ?? "") : glyph[step.state];
       const tint = step.state === "done" ? color.green : step.state === "failed" ? color.red
         : step.state === "skipped" ? color.yellow : step.state === "running" ? color.cyan : color.dim;
-      const elapsed = step.elapsedMs ? paint(` ${seconds(step.elapsedMs)}`, color.dim, this.live) : "";
+      const elapsed = step.elapsedMs ? paint(` ${seconds(step.elapsedMs, this.arabic)}`, color.dim, this.live) : "";
       const detail = step.detail ? paint(`  ${step.detail}`, color.dim, this.live) : "";
       const title = step.state === "pending" ? paint(step.title, color.dim, this.live) : step.title;
       return `  ${paint(icon, tint, this.live)} ${title}${elapsed}${detail}`;

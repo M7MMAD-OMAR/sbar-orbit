@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { blockingPrerequisites, buildNativeRuntime, onPath, runInstall, stepTitles } from "../src/install";
 import { InstallDisplay, offerings, supportsDisplay, type StepView } from "../src/install-ui";
@@ -61,14 +61,12 @@ test("an install without a service links the command and writes connector config
     expect(report.installed, failedSteps(report)).toBe(true);
     const link = join(box.prefix, "bin", commandName());
     expect(report.launcher).toBe(link);
-    // On Linux the installed command IS the launcher, reached through a symlink, so its own text is
-    // there. On Windows it is a shim that forwards to the launcher, so what identifies it is the
-    // marker and the target rather than the launcher's contents.
-    const installed = await Bun.file(link).text();
+    // POSIX installs point to the actual launcher. Windows writes a forwarding shim.
     if (process.platform === "win32") {
+      const installed = await Bun.file(link).text();
       expect(installed).toContain("sbar-orbit-managed-shim");
       expect(installed).toContain(commandName());
-    } else expect(installed).toContain("Sbar Orbit");
+    } else expect(await realpath(link)).toBe(await realpath(join(import.meta.dir, "..", "bin", commandName())));
     const written = JSON.parse(await readFile(join(box.config, "sbar-orbit/mcp.json"), "utf8"));
     // The prefix link, which is the path local-install switches between versions, rather than
     // this checkout: configuration written against a source directory does not survive an

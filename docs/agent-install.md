@@ -1,5 +1,7 @@
 # Install Orbit for native applications
 
+[العربية](ar/agent-install.md)
+
 The latest official release is [0.4.5](release-0.4.5.md). Extract its versioned
 source or installable package, verify the SHA-256 sidecar, then use Bun from that
 directory. Keep the extracted directory because the installed launcher points to it.
@@ -51,7 +53,7 @@ logon. `--no-service` skips the task; a dry run only reports what would happen.
 Check the resulting step status rather than assuming registration succeeded.
 
 Checkout installation is distinct from the unpublished [0.4.3 Windows desktop
-candidate](release-0.4.3.md), which has additional acceptance gates. Native
+candidate](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.4.3.md), which has additional acceptance gates. Native
 opening, input and capture on Windows are not implemented in the published
 release; see [the Windows plan](windows-compatibility-plan.md).
 

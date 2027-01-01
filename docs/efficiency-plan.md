@@ -2,7 +2,7 @@
 
 Current status, 6 November 2026: the owner froze this campaign and released 0.4.4.
 Bounded public refs, skeleton/root traversal and guarded semantic dispatch now
-exist with the scoped GTK, Qt and Thunderbird evidence in [the release record](release-0.4.4.md).
+exist with the scoped GTK, Qt and Thunderbird evidence in [the release record](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.4.4.md).
 The remaining acceptance, platform adapters and comparative throughput program
 are deferred. No 1.8x gain is established. The dated design and source milestones
 below are historical stages, including statements that refs or semantic verbs

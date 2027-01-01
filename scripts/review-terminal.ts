@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { randomInt } from "node:crypto";
 import { z } from "zod";
+import { commandLanguage } from "../src/command-language";
 import { reviewRequest, reviewSequence } from "../src/review-request";
 import { checkPngFrame } from "../src/png-frame";
 
@@ -11,12 +12,45 @@ const stages = ["share", "approve", "verify"] as const;
 const clear = "\u001b[2J\u001b[H";
 const graphics = (body: string) => `\u001b_G${body}\u001b\\`;
 const remove = (id: number) => graphics(`a=d,d=I,i=${id},q=2`);
+const reviewText = {
+  en: {
+    stage: { share: "SHARE", approve: "APPROVE", verify: "VERIFY" },
+    task: "Task", app: "App", window: "Window", before: "Before", after: "After", pixels: "px",
+    share: "This server may forward the full image and task. Share only if trusted.",
+    approve: "Perform exactly this action?",
+    verify: "Input sent. Confirm only if the result below matches the task.",
+    prompt: (code: string, stage: typeof stages[number]) => `If image is clear, type ${code} to ${stage}. Any other key cancels.`,
+    waiting: "Waiting for the isolated session...",
+    pending: "Waiting for Orbit... Press any key to cancel.",
+    canceled: (completed: number, total: number) => `Review canceled. ${completed}/${total} confirmed. Check the application before retrying.`,
+    confirmed: "Outcome confirmed.",
+    incomplete: "Review incomplete. Check the application before retrying.",
+  },
+  ar: {
+    stage: { share: "المشاركة", approve: "الموافقة", verify: "التحقق" },
+    task: "المهمة", app: "التطبيق", window: "النافذة", before: "قبل", after: "بعد", pixels: "بكسل",
+    share: "قد يعيد الخادم إرسال الصورة كاملة ونص المهمة. شاركهما فقط إذا كنت تثق به.",
+    approve: "هل تريد تنفيذ هذا الإجراء كما هو؟",
+    verify: "أرسل Orbit الإدخال. تحقق من أن النتيجة تطابق المهمة قبل التأكيد.",
+    prompt: (code: string, stage: typeof stages[number]) => {
+      const purpose = { share: "المشاركة", approve: "الموافقة", verify: "تأكيد النتيجة" }[stage];
+      return `إذا كانت الصورة واضحة، اكتب ${code} من أجل ${purpose}.\r\nاضغط أي مفتاح آخر للإلغاء.`;
+    },
+    waiting: "في انتظار الجلسة المعزولة...",
+    pending: "في انتظار Orbit... اضغط أي مفتاح للإلغاء.",
+    canceled: (completed: number, total: number) => `ألغيت المراجعة. المهام المؤكدة ${completed}/${total}. افحص التطبيق قبل إعادة المحاولة.`,
+    confirmed: "تم تأكيد النتيجة.",
+    incomplete: "لم تكتمل المراجعة. افحص التطبيق قبل إعادة المحاولة.",
+  },
+};
+
 // Render all provider strings as ASCII JSON, including controls and bidi overrides.
 function literal(value: unknown) {
   return JSON.stringify(value).replace(/[^ -~]/g, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
-export function reviewer(sessionId: string, current?: { number: number; total: number; task: string }) {
+export function reviewer(sessionId: string, current?: { number: number; total: number; task: string }, locale: keyof typeof reviewText = "en") {
+  const copy = reviewText[locale];
   let index = 0;
   let before: z.output<typeof frame> | undefined;
   let action = "", requestId = "", task = "";
@@ -30,27 +64,27 @@ export function reviewer(sessionId: string, current?: { number: number; total: n
       if (current && source.task !== current.task) throw new Error();
       before = source.frame;
       task = literal(source.task);
-      details = [`127.0.0.1:${source.port}  ${source.protocol}  ${literal(source.model)}`, "This server may forward the full image and task. Share only if trusted."];
+      details = [`127.0.0.1:${source.port}  ${source.protocol}  ${literal(source.model)}`, copy.share];
     } else if (stage === "approve") {
       const args = plan.parse(evidence).arguments;
       const [step] = args.actions;
       if (step.appId !== before?.appId || step.windowId !== before.windowId) throw new Error();
       requestId = args.requestId;
       action = literal(step);
-      details = ["Perform exactly this action?", action];
+      details = [copy.approve, action];
     } else {
       const proof = z.object({ before: frame, after: frame, plan }).parse(evidence);
       if (proof.plan.arguments.requestId !== requestId || literal(proof.plan.arguments.actions[0]) !== action
         || proof.before.data !== before?.data || proof.after.appId !== before.appId || proof.after.windowId !== before.windowId) throw new Error();
       before = proof.after;
-      details = ["Input sent. Confirm only if the result below matches the task.", action];
+      details = [copy.verify, action];
     }
     if (!before) throw new Error();
     const { data, width, height, appId, windowId } = before;
     checkPngFrame(data, width, height);
-    const progress = current && current.total > 1 ? `Task ${current.number}/${current.total}    ` : "";
-    const heading = [`Orbit    ${progress}${index}/3    ${stage.toUpperCase()}    ${sessionId}`, `App ${literal(appId)}   Window ${literal(windowId)}`,
-      `Task ${task}`, ...details, `${stage === "verify" ? "After" : "Before"}   ${width} x ${height} px`];
+    const progress = current && current.total > 1 ? `${copy.task} ${current.number}/${current.total}    ` : "";
+    const heading = [`Orbit    ${progress}${index}/3    ${copy.stage[stage]}    ${sessionId}`, `${copy.app} ${literal(appId)}   ${copy.window} ${literal(windowId)}`,
+      `${copy.task} ${task}`, ...details, `${stage === "verify" ? copy.after : copy.before}   ${width} x ${height} ${copy.pixels}`];
     const lines = heading.flatMap(line => line.match(new RegExp(`.{1,${columns - 2}}`, "g")) ?? []);
     const room = rows - lines.length - 5;
     if (room < 10) throw new Error();
@@ -64,7 +98,7 @@ export function reviewer(sessionId: string, current?: { number: number; total: n
     }
     const code = String(randomInt(1000, 10000));
     return { screen: chunks.join(""), ack: graphics(`i=${id};OK`), cleanup: remove(id), requestId,
-      prompt: `\u001b[${rows - 2};1HIf image is clear, type ${code} to ${stage}. Any other key cancels.`, code,
+      prompt: `\u001b[${rows - 2};1H${copy.prompt(code, stage)}`, code,
       reply: JSON.stringify({ stage, nonce, accept: true }) + "\n" };
   };
 }
@@ -84,8 +118,9 @@ export function decision(view: ReturnType<ReturnType<typeof reviewer>>, show: (t
   };
 }
 
-async function main() {
+async function main(locale: keyof typeof reviewText) {
   const { stdin, stdout, env } = process;
+  const copy = reviewText[locale];
   const sequence = Bun.argv[2] === "--sequence";
   const file = Bun.argv[sequence ? 3 : 2];
   if (!file || Bun.argv.length !== (sequence ? 4 : 3) || !stdin.isTTY || !stdout.isTTY
@@ -96,7 +131,7 @@ async function main() {
   const { tasks, ...settings } = "tasks" in request ? request : { ...request, tasks: [request.task] };
   const lines = tasks.map((task, i) => JSON.stringify(i ? { task } : { ...settings, task, count: sequence ? tasks.length : undefined }) + "\n");
   let completed = 0;
-  const startReview = () => reviewer(sessionId, { number: completed + 1, total: tasks.length, task: tasks[completed]! });
+  const startReview = () => reviewer(sessionId, { number: completed + 1, total: tasks.length, task: tasks[completed]! }, locale);
   let review = startReview();
   const child = Bun.spawn([process.execPath, join(import.meta.dir, "review-local.ts"), ...(sequence ? ["--stream"] : [])],
     { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
@@ -112,7 +147,7 @@ async function main() {
   };
   const stop = () => {
     finish();
-    console.error(`Review canceled. ${completed}/${tasks.length} confirmed. Check the application before retrying.`);
+    console.error(copy.canceled(completed, tasks.length));
     process.exit(1);
   };
   for (const signal of ["SIGTERM", "SIGHUP", "SIGINT", "SIGWINCH"] as const) process.once(signal, stop);
@@ -120,7 +155,7 @@ async function main() {
   const deadline = setTimeout(stop, 122000);
   try {
     stdin.setRawMode(true);
-    show("\u001b[?1049h\u001b[?25l" + clear + "Waiting for the isolated session...");
+    show("\u001b[?1049h\u001b[?25l" + clear + copy.waiting);
     let accept: ((data: string) => boolean) | undefined;
     let reply = "", requestId = "";
     stdin.on("data", (chunk: Buffer) => {
@@ -128,7 +163,7 @@ async function main() {
         if (!accept) return stop();
         if (!accept(chunk.toString("latin1"))) return;
         accept = undefined;
-        show(cleanup + clear + "Waiting for Orbit... Press any key to cancel.");
+        show(cleanup + clear + copy.pending);
         cleanup = "";
         child.stdin.write(reply);
         void Promise.resolve(child.stdin.flush()).catch(stop);
@@ -178,6 +213,7 @@ async function main() {
 }
 
 if (import.meta.main) {
-  try { await main(); console.log("Outcome confirmed."); }
-  catch { console.error("Review incomplete. Check the application before retrying."); process.exitCode = 1; }
+  const locale = commandLanguage();
+  try { await main(locale); console.log(reviewText[locale].confirmed); }
+  catch { console.error(reviewText[locale].incomplete); process.exitCode = 1; }
 }

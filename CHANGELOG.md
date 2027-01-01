@@ -27,7 +27,7 @@ The owner ended the issue campaign. Remaining GTK checkbox/Nautilus fallback
 acceptance, native Windows/macOS and other Linux compositor adapters, and the
 comparative efficiency program are deferred. No 1.8x gain or cross-platform
 native parity is claimed. Windows desktop source is included without a shipped
-EXE or installed Windows acceptance. See [release notes](docs/release-0.4.4.md).
+EXE or installed Windows acceptance. See [release notes](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.4.4.md).
 
 ## Historical 0.4.3 source candidate
 
@@ -47,7 +47,7 @@ whole-directory quiescence is available. First adoption refuses unknown/unmanage
 uninstall uses external maintenance. The source candidate is not a built, signed, installed or
 Windows-runtime-verified release. Original-application Windows native control, public refs and semantic
 writes remain unsupported; no measured efficiency gain or native parity is claimed. Published 0.4.2
-contains no Windows EXE. See [candidate notes](docs/release-0.4.3.md) for source evidence and pending gates.
+contains no Windows EXE. See [candidate notes](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.4.3.md) for source evidence and pending gates.
 
 ## 0.4.2 (4 November 2026)
 
@@ -63,7 +63,7 @@ Internal retained-object and exact identity comparison primitives remain uninteg
 refs, semantic writes, new Windows/macOS native adapter or measured 80% efficiency gain is claimed.
 The content-free benchmark evaluator compares compatible measured task records; its fixtures are
 not performance results. Website release links derive from the root package version and retain
-separate development checkout instructions and platform limits. See [the release notes](docs/release-0.4.2.md).
+separate development checkout instructions and platform limits. See [the release notes](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.4.2.md).
 
 `doctor` now reports each agent host's registered adapter fingerprint (Claude, Codex, Hermes) against the running
 version, read only, with the `install --connect` command that refreshes a stale registration. A host keeps the tool
@@ -106,7 +106,7 @@ releases them. The panel has session controls, a detail view, About with managed
 Windows and macOS still have no native control adapter; three Windows specific defects in the shared
 layers are fixed. HTML5 drag and drop and popup surfaces in captures remain unsupported.
 
-[Release notes](docs/release-0.4.0.md).
+[Release notes](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.4.0.md).
 
 ## 0.3.3 (27 October 2026)
 
@@ -121,7 +121,7 @@ browser, private-session and isolation gates. Agent skill guidance and discovery
 metadata, security wording and website asset documentation match the native
 product. Native runtime behavior is unchanged from 0.3.2.
 
-[Release notes](docs/release-0.3.3.md).
+[Release notes](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.3.3.md).
 
 ## 0.3.2 (26 October 2026)
 
@@ -137,7 +137,7 @@ No other task's lease is taken over automatically.
 This GitHub release also includes the original application, visible workspace,
 shared clipboard and compositor refresh work documented in 0.3.0 and 0.3.1,
 which did not have published GitHub releases. Native desktop acceptance remains
-limited to measured Linux Hyprland cases. [Release notes](docs/release-0.3.2.md).
+limited to measured Linux Hyprland cases. [Release notes](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.3.2.md).
 
 ## 0.3.1 (24 October 2026)
 
@@ -147,7 +147,7 @@ runs at each desktop start. Owner focus and hover no longer refuse a claim or en
 a lease; real key, button or wheel input pauses agent input until about two
 seconds of owner idle, then it resumes. The worker waits a bounded time for a
 pause in owner input before reporting `OWNER_BUSY`. The plugin source changed, so
-prepared builds must be rebuilt and recorded again. [Release notes](docs/release-0.3.1.md).
+prepared builds must be rebuilt and recorded again. [Release notes](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.3.1.md).
 
 ## 0.3.0 (22 October 2026)
 
@@ -165,7 +165,7 @@ pulse. Parent-linked portal dialogs stay with the controlled workspace and
 require a separate exact input handoff.
 Retired hidden desktops, profile cloning and browser viewer APIs stay removed.
 
-[Release notes](docs/release-0.3.0.md) describe measured workflows and platform limits.
+[Release notes](https://github.com/M7MMAD-OMAR/sbar-orbit/blob/0995fa805bf8ad845c4c6a6f54c0ff5510df3f7d/docs/release-0.3.0.md) describe measured workflows and platform limits.
 
 ## 0.2.1 (14 October 2026)
 

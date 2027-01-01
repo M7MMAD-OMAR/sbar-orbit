@@ -1,5 +1,7 @@
 # Native desktop roadmap
 
+[العربية](ar/roadmap.md)
+
 The [efficiency execution plan](efficiency-plan.md) defines the staged
 measurement, retry, accessibility and rollout gates, including current source
 foundations and work that still needs implementation or native acceptance.

@@ -208,7 +208,7 @@ class SessionCard(Gtk.Box):
         key = state_key(session)
         presence = session.get("presence") or {}
         handoff = session.get("handoff") or {}
-        agent = session.get("agentName") or "Agent"
+        agent = session.get("agentName") or text("agent")
         task = session.get("taskName", "")
         put_text(self.agent, agent)
         self.chip.show_state(key)
@@ -370,7 +370,7 @@ class DetailPage(Gtk.Box):
         presence = session.get("presence") or {}
         handoff = session.get("handoff") or {}
         key = state_key(session)
-        put_text(self.title, session.get("agentName") or "Agent")
+        put_text(self.title, session.get("agentName") or text("agent"))
         self.chip.show_state(key)
         put_text(self.task, session.get("taskName", ""))
         title = presence.get("title") or ""

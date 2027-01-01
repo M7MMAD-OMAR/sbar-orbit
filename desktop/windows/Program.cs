@@ -1,9 +1,20 @@
+using System.Globalization;
 using Microsoft.Web.WebView2.Core;
 
 namespace Orbit.Desktop;
 
 internal static class Program
 {
+    internal static bool UseArabic { get; } = Environment.GetEnvironmentVariable("ORBIT_LANG") switch
+    {
+        "ar" => true,
+        "en" => false,
+        _ => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar",
+    };
+    internal static MessageBoxOptions DialogOptions => UseArabic
+        ? MessageBoxOptions.RtlReading | MessageBoxOptions.RightAlign
+        : (MessageBoxOptions)0;
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -29,7 +40,11 @@ internal static class Program
                 Directory.CreateDirectory(smoke);
                 File.WriteAllText(Path.Combine(smoke, "failure.json"), "{\"ok\":false,\"reason\":\"Windows GUI prerequisites or release identity unavailable\"}");
             }
-            else MessageBox.Show("Orbit needs a complete verified Windows desktop installation and Microsoft Edge WebView2 Evergreen Runtime. Install WebView2 explicitly from Microsoft if it is missing. This unsigned build may display a Windows SmartScreen warning; Orbit does not claim a verified publisher.", "Orbit", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else MessageBox.Show(
+                UseArabic
+                    ? "يتطلب Orbit تثبيتا كاملا يمكن التحقق منه على Windows، بالإضافة إلى Microsoft Edge WebView2 Evergreen Runtime. إذا كان WebView2 مفقودا، ثبته من Microsoft. قد يعرض Windows SmartScreen تحذيرا لأن هذه النسخة بلا توقيع رقمي يثبت هوية الناشر."
+                    : "Orbit needs a complete verified Windows desktop installation and Microsoft Edge WebView2 Evergreen Runtime. Install WebView2 explicitly from Microsoft if it is missing. This unsigned build may display a Windows SmartScreen warning; Orbit does not claim a verified publisher.",
+                "Orbit", MessageBoxButtons.OK, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1, DialogOptions);
             return 3;
         }
     }

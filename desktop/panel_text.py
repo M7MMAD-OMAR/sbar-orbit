@@ -11,6 +11,8 @@ from datetime import datetime
 STRINGS = {
     "en": {
         "no-sessions": "No agent is working",
+        "agent": "Agent", "new-session": "a new session", "new-window": "a new window",
+        "agent-started": "{agent} started", "agent-opened": "{agent} opened {window}", "agent-finished": "{agent} finished",
         "offline": "Orbit is not running",
         "workspace": "Workspace {n}",
         "no-workspace": "Workspace not recorded",
@@ -43,6 +45,8 @@ STRINGS = {
     },
     "ar": {
         "no-sessions": "لا يعمل أي وكيل الآن",
+        "agent": "وكيل", "new-session": "جلسة جديدة", "new-window": "نافذة جديدة",
+        "agent-started": "بدأ {agent} العمل", "agent-opened": "فتح {agent} {window}", "agent-finished": "أنهى {agent} العمل",
         "offline": "أوربت لا يعمل",
         "workspace": "مساحة العمل {n}",
         "no-workspace": "مساحة العمل غير مسجلة",
@@ -88,10 +92,24 @@ CHIPS = {
 }
 
 
+_preference = "system"
+
+
+def select_language(preference):
+    """Apply the stored preference once, before the panel creates any widgets."""
+    global _preference
+    _preference = preference
+    return language()
+
+
 def language():
-    """Arabic when the desktop is set to it. There is no panel setting for this and the schema is not
-    this module's to extend, so the locale decides; ORBIT_PANEL_LANG overrides it for a run."""
-    for name in ("ORBIT_PANEL_LANG", "LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
+    """Resolve the launch override, saved choice, then system locale in order."""
+    override = os.environ.get("ORBIT_PANEL_LANG", "")
+    if override:
+        return "ar" if override.lower().startswith("ar") else "en"
+    if _preference in ("ar", "en"):
+        return _preference
+    for name in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
         value = os.environ.get(name, "")
         if value:
             return "ar" if value.lower().startswith("ar") else "en"

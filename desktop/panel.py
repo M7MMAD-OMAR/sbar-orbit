@@ -90,7 +90,7 @@ from panel_broker import (BrokerClient, BrokerError, broker_socket, build_report
 from panel_draw import (MARK_PADDING, Glyph, Liquid, clamp, glass, label, metaball, rounded,
                         shell_padding)  # noqa: E402
 from panel_sessions import SESSIONS_CSS, DetailPage, SessionList  # noqa: E402
-from panel_text import language, text  # noqa: E402
+from panel_text import select_language, text  # noqa: E402
 
 # The preload was for this process only; nothing it launches should inherit it.
 os.environ.pop("LD_PRELOAD", None)
@@ -274,7 +274,7 @@ class Panel(Gtk.Application):
         self.stopping = False
         # Session controls. Held here rather than on widgets, so the list can be updated in place
         # without losing which Stop is awaiting its answer or which action is in flight.
-        self.language = language()
+        self.language = select_language(settings.get("language", "system"))
         self.closed = []
         self.busy = set()
         self.revealing = set()
@@ -293,8 +293,7 @@ class Panel(Gtk.Application):
         # Right to left is the whole text direction of the card; the docked mark and its shell stay
         # left to right, because their order is geometry (which side of the capsule the card opens on)
         # and not reading order.
-        if language() == "ar":
-            Gtk.Widget.set_default_direction(Gtk.TextDirection.RTL)
+        Gtk.Widget.set_default_direction(Gtk.TextDirection.RTL if self.language == "ar" else Gtk.TextDirection.LTR)
         # Off the desktop, inside a private display for instance, there is no portal to say the colour
         # scheme; follow the same variable the session's applications follow. It is set before any
         # window exists, so the theme's colour scheme media queries see it.
@@ -946,12 +945,12 @@ class Panel(Gtk.Application):
         for session_id, fields in current.items():
             agent, task, tabs = fields[0], fields[1], fields[6]
             if session_id not in self.known:
-                events.append((f"{agent} started", task or "a new session"))
+                events.append((text("agent-started", agent=agent or text("agent")), task or text("new-session")))
             elif tabs > self.known[session_id][6]:
-                events.append((f"{agent} opened {fields[5] or 'a new window'}", task))
+                events.append((text("agent-opened", agent=agent or text("agent"), window=fields[5] or text("new-window")), task))
         for session_id, fields in self.known.items():
             if session_id not in current:
-                events.append((f"{fields[0]} finished", fields[1]))
+                events.append((text("agent-finished", agent=fields[0] or text("agent")), fields[1]))
         self.known = current
         if not events:
             return

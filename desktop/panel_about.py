@@ -35,6 +35,7 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import about_data  # noqa: E402
+from panel_text import language as panel_language  # noqa: E402
 
 UI = {
     "en": {
@@ -149,8 +150,7 @@ def language_of(app=None, language=None):
     for chosen in (language, getattr(app, "language", None)):
         if chosen in UI:
             return chosen
-    locale = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "").lower()
-    return "ar" if locale.startswith("ar") else "en"
+    return panel_language()
 
 
 def text(language, key, **fields):

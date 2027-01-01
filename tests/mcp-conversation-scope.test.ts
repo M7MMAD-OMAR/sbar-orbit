@@ -78,6 +78,52 @@ const open = (client: Client, conversationId: string, requestId = "same-opening"
   conversationId, requestId, workspace: 7, applicationId: "org.example.OwnedFixture.desktop",
 });
 
+test("Arabic MCP metadata preserves the main, bound and watch tool contracts", async () => {
+  const connections: { client: Client; server: ReturnType<typeof createMcpServer> }[] = [];
+  const session = crypto.randomUUID();
+  const target = { appId: "a".repeat(32), windowId: "b".repeat(32) };
+  const connect = async (create: () => ReturnType<typeof createMcpServer>, language?: "ar") => {
+    const saved = process.env.ORBIT_LANG;
+    if (language) process.env.ORBIT_LANG = language; else delete process.env.ORBIT_LANG;
+    let server: ReturnType<typeof createMcpServer>;
+    try { server = create(); }
+    finally {
+      if (saved === undefined) delete process.env.ORBIT_LANG;
+      else process.env.ORBIT_LANG = saved;
+    }
+    const client = new Client({ name: "locale-regression", version: "1" });
+    connections.push({ client, server });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    return client;
+  };
+  const pack = (tools: unknown, feedback?: (description: string) => void) =>
+    JSON.stringify(tools, (key, value) => {
+      if (key !== "description") return value;
+      feedback?.(value);
+      return undefined;
+    });
+  try {
+    for (const create of [
+      () => createMcpServer("/unused-orbit-locale-fixture.sock"),
+      () => createSessionMcpServer("/unused-orbit-locale-fixture.sock", session),
+      () => createSessionMcpServer("/unused-orbit-locale-fixture.sock", session, undefined, target),
+    ]) {
+      const english = await connect(create);
+      const arabic = await connect(create, "ar");
+      expect(english.getInstructions()).toMatch(/^[A-Z]/);
+      expect(arabic.getInstructions()).toMatch(/^\p{Script=Arabic}/u);
+      const expected = pack((await english.listTools()).tools);
+      const localized = pack((await arabic.listTools()).tools, description => {
+        expect(description).toMatch(/\p{Script=Arabic}/u);
+      });
+      expect(localized).toBe(expected);
+    }
+  } finally {
+    await Promise.allSettled(connections.map(async ({ client, server }) => { await client.close(); await server.close(); }));
+  }
+});
+
 test("host environment precedence keeps caller and usage on the same actual conversation", () => {
   const cases = [
     { env: { ORBIT_CONVERSATION_ID: "explicit", T3CODE_THREAD_ID: "t3", CODEX_THREAD_ID: "codex", HERMES_SESSION_ID: "hermes" }, expected: "explicit" },

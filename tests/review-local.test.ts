@@ -126,20 +126,24 @@ test("private pipe host binds disclosure, input and outcome to separate decision
       expect(events.filter(e => e === "model")).toHaveLength(suffix.length ? 2 : 1);
     }
     const file = join(root, "request.json");
-    for (id of ["escape-before-ack", "terminal-ok", "terminal-cancel", "sequence-ok", "sequence-cancel"]) {
+    const arabicStages: Record<string, string> = { المشاركة: "share", الموافقة: "approve", "تأكيد النتيجة": "verify" };
+    for (id of ["escape-before-ack", "terminal-ok", "arabic-ok", "terminal-cancel", "sequence-ok", "sequence-cancel"]) {
       let escapeAt = 0;
+      const arabic = id === "arabic-ok";
       const sequence = id.startsWith("sequence");
       const tasks = sequence ? { protocol: "ollama", tasks: ["private task", "next"] } : { task: "private task" };
       await Bun.write(file, JSON.stringify({ ...target, port: model.port, model: "test", ...tasks }));
       const headings: string[] = [];
       events.length = 0;
       let output = "";
+      const decoder = new TextDecoder();
       const prompts: string[] = [];
       const proc = Bun.spawn([process.execPath, "scripts/review-terminal.ts", ...(sequence ? ["--sequence"] : []), file], {
         env: { HOME: root, PATH: process.env.PATH, TERM: "xterm-kitty", KITTY_WINDOW_ID: "1", ORBIT_USAGE_DIR: root,
+          LANG: arabic ? "en_US.UTF-8" : "ar_AE.UTF-8", ORBIT_LANG: arabic ? "ar" : "en",
           ORBIT_CONVERSATION_ID: "review", ORBIT_SESSION_ID: sessionId, ORBIT_SOCKET: socket, ORBIT_CLAIMS_DIR: store },
         terminal: { cols: 110, rows: 36, data(tty, data) {
-          output += Buffer.from(data).toString();
+          output += decoder.decode(data, { stream: true });
           const image = /a=T,f=100,C=1,i=([0-9]+),/.exec(output);
           if (image && output.includes(png)) {
             headings.push(output.includes('Task 2/2') && output.includes('Task "next"') ? "next" : "first");
@@ -155,9 +159,9 @@ test("private pipe host binds disclosure, input and outcome to separate decision
               setTimeout(() => tty.write(ack.slice(1)), 5);
             } else tty.write(ack);
           }
-          const prompt = /type ([0-9]{4}) to (share|approve|verify)/.exec(output);
+          const prompt = (arabic ? /اكتب ([0-9]{4}) من أجل (المشاركة|الموافقة|تأكيد النتيجة)/ : /type ([0-9]{4}) to (share|approve|verify)/).exec(output);
           if (prompt) {
-            prompts.push(prompt[2]!);
+            prompts.push(arabicStages[prompt[2]!] ?? prompt[2]!);
             output = "";
             const cancel = (id === "terminal-cancel" && prompts.length === 2) || (id === "sequence-cancel" && prompts.length === 4);
             tty.write(cancel ? String.fromCharCode(27) : prompt[1]!);

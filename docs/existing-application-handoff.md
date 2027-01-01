@@ -1,5 +1,7 @@
 # Existing application handoff
 
+[العربية](ar/existing-application-handoff.md)
+
 Native control follows the actual loaded plugin source and prepared compositor
 ABI. The historical policy hold was retired on 22 October 2026. It is retained
 in [the incident record](native-handoff-incident.md), not enforced as current policy.

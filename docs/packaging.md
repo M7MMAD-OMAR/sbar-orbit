@@ -1,5 +1,7 @@
 # Packaging
 
+[العربية](ar/packaging.md)
+
 Orbit packages the native application broker, CLI, MCP adapter, panel and owner
 compositor integration. Bun dependencies are the MCP SDK and Zod. No browser
 automation library, browser binary, extension, browser viewer or private compositor

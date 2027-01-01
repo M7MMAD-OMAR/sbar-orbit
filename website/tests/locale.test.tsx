@@ -100,6 +100,24 @@ test('English remains available with an Arabic language link', () => {
   expect(html).toContain('href="/ar/" lang="ar"');
 });
 
+test('documentation links preserve the current page and document language', async () => {
+  for (const locale of ['en', 'ar'] as const) {
+    const base = locale === 'ar' ? '/ar/docs/' : '/docs/';
+    const other = locale === 'ar' ? '/docs/" lang="en' : '/ar/docs/" lang="ar';
+    const guideRoot = locale === 'ar' ? 'docs/ar/' : 'docs/';
+    const html = renderToString(<App locale={locale} page="docs" />);
+    expect(renderToString(<App locale={locale} />)).toContain(`href="${base}"`);
+    if (locale === 'ar') expect(renderToString(<App locale={locale} />)).toContain('src="/images/native-workspaces-ar.svg"');
+    expect(html).toContain(`href="${base}" aria-current="page"`);
+    expect(html).toContain(`href="${other}"`);
+    expect(html).toContain(locale === 'ar' ? '<h1>التوثيق</h1>' : '<h1>Documentation</h1>');
+    for (const name of ['README.md', 'agent-install.md', 'cli.md', 'connectors.md']) {
+      expect(html).toContain(`/blob/main/${guideRoot}${name}"`);
+      expect(await Bun.file(new URL(`../../${guideRoot}${name}`, import.meta.url)).exists()).toBe(true);
+    }
+  }
+});
+
 test('onboarding offers desktop discovery and states measured platform support', () => {
   for (const locale of ['en', 'ar'] as const) {
     const html = renderToString(<App locale={locale} />);
@@ -133,7 +151,7 @@ test('public diagrams describe the current original application route without a 
 });
 
 test('Arabic copy and metadata contain no vocalization marks or long dashes', async () => {
-  const texts = [Object.values(arabic).join(' '), renderToString(<App locale="ar" />), await Bun.file(new URL('../scripts/prerender.tsx', import.meta.url)).text()];
+  const texts = [Object.values(arabic).join(' '), renderToString(<App locale="ar" />), renderToString(<App locale="ar" page="docs" />), await Bun.file(new URL('../scripts/prerender.tsx', import.meta.url)).text()];
   for (const text of texts) expect(text).not.toMatch(/[\u064b-\u0652\u0670\u2013\u2014]/u);
 });
 

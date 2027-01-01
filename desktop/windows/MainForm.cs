@@ -23,9 +23,9 @@ internal sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Icon = SystemIcons.Application;
         Controls.Add(view);
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Open Orbit", null, (_, _) => { Show(); WindowState = FormWindowState.Normal; Activate(); });
-        menu.Items.Add("Exit Orbit", null, (_, _) => { exiting = true; Close(); });
+        var menu = new ContextMenuStrip { RightToLeft = Program.UseArabic ? RightToLeft.Yes : RightToLeft.No };
+        menu.Items.Add(Program.UseArabic ? "فتح Orbit" : "Open Orbit", null, (_, _) => { Show(); WindowState = FormWindowState.Normal; Activate(); });
+        menu.Items.Add(Program.UseArabic ? "إنهاء Orbit" : "Exit Orbit", null, (_, _) => { exiting = true; Close(); });
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "Orbit", ContextMenuStrip = menu, Visible = smokeOutput is null };
         tray.DoubleClick += (_, _) => { Show(); WindowState = FormWindowState.Normal; Activate(); };
         Shown += async (_, _) => await InitializeAsync(release);
@@ -89,7 +89,12 @@ internal sealed class MainForm : Form
                 Directory.CreateDirectory(smokeOutput);
                 await File.WriteAllTextAsync(Path.Combine(smokeOutput, "failure.json"), "{\"ok\":false,\"reason\":\"Windows GUI initialization failed\"}");
             }
-            else MessageBox.Show(this, "Orbit could not start its local window. Microsoft Edge WebView2 Evergreen Runtime is required. Install it explicitly from Microsoft, then reopen Orbit. No runtime was downloaded or installed by this application.", "Orbit", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else MessageBox.Show(
+                this,
+                Program.UseArabic
+                    ? "تعذر فتح نافذة Orbit. يلزم توفر Microsoft Edge WebView2 Evergreen Runtime. ثبته من Microsoft، ثم افتح Orbit من جديد. لم ينزل التطبيق بيئة التشغيل ولم يثبتها."
+                    : "Orbit could not start its local window. Microsoft Edge WebView2 Evergreen Runtime is required. Install it explicitly from Microsoft, then reopen Orbit. No runtime was downloaded or installed by this application.",
+                "Orbit", MessageBoxButtons.OK, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1, Program.DialogOptions);
             exiting = true; Close();
         }
     }
