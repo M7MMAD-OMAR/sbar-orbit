@@ -2,6 +2,13 @@
 
 Versions follow Semantic Versioning. A version with an `-alpha.N` suffix is a prerelease and may change interfaces without compatibility guarantees.
 
+## 0.4.6 (2 January 2027)
+
+Adds Arabic and English interfaces and documentation, including Arabic CLI help,
+installer guidance, MCP descriptions and terminal review prompts. Native opening
+and capture contain placement and geometry changes. See [release notes](docs/release-0.4.6.md)
+for tested behavior and platform limits.
+
 ## 0.4.5 (13 November 2026)
 
 Native activity no longer maps duplicate GTK frame layers. The existing compositor
